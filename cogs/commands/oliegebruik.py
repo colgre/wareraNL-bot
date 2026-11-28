@@ -9,47 +9,27 @@ level as bunkers. A third candidate, ``headquarters``, turned out to be scoped
 to a military unit (``mu``), not a region — passing it a ``regionId`` returns
 nothing — so it's out of scope for a per-region oil report.
 
-Oil maintenance cost formula (per structure per hour). The in-game tooltip
-states it plainly per level, e.g. for level 1: "4% of country development,
-minus 1 oil" — confirmed against Nigeria's real numbers (currentDevelopment
-94.66 → round(0.04 × 94.66) = 4 → minus 1 = 3, matching what the game itself
-showed). ``gameConfig.getGameConfig().upgradesConfig.{bunker,base}.levels``
-only exposes one numeric field per level besides the scale
-(``minimumMaintenanceCost``), and it turns out that field does double duty —
-it is *both* the floor applied before the subtraction *and* the flat amount
-subtracted afterward:
-    raw  = max(round(maintenanceCostCountryDevScale * development),
-                minimumMaintenanceCost)
-    cost = max(0, raw - minimumMaintenanceCost)
-  Level 1: max(0, max(round(0.04 * development), 1)  - 1)
-  Level 2: max(0, max(round(0.08 * development), 2)  - 2)
-  Level 3: max(0, max(round(0.16 * development), 5)  - 5)
-  Level 4: max(0, max(round(0.32 * development), 10) - 10)
-  Level 5: max(0, max(round(0.64 * development), 25) - 25)
-A country too small for ``round(scale * development)`` to reach the minimum
-therefore pays *zero* oil for that structure — the "minimum" is a floor on the
-pre-discount amount, not a floor on what's actually charged.
+Oil maintenance cost formula (per structure per hour), matching the game's
+own frontend (found in the live JS bundle, confirmed against Nigeria's
+in-game level-4 bunker tooltip: "Rate 32% of country development, Minimum
+10, Hourly maintenance 464"):
 
-An earlier version of this file removed the subtraction, reasoning that
-``gameConfig`` had no separate field to justify it — that reasoning was wrong
-(the field is reused, not absent) and the fix was a regression, caught only
-because the reported total didn't match the in-game figure. Restored here
-with the in-game text as the source of truth, not the config shape.
+    cost = max(minimumMaintenanceCost, floor(maintenanceCostCountryDevScale * averageDevelopment))
 
-``development`` is the country's ``currentDevelopment`` from
-``country.getCountryById``. That field used to be returned as a flat
-``development`` key; the API now splits it into ``currentDevelopment``,
-``averageDevelopment`` and ``coreDevelopment`` instead, which is what made this
-command silently show "Ontwikkeling kon niet worden bepaald" — the old key
-simply doesn't exist anymore, so it always read as 0. ``currentDevelopment``
-matches the Nigeria example above exactly, so unlike the subtraction question,
-this part is verified, not a guess.
+``averageDevelopment`` comes from ``country.getCountryById`` (1452.68 →
+0.32 × 1452.68 = 464.86 → 464). Earlier versions used ``currentDevelopment``
+and subtracted the minimum back off, which matched the old in-game tooltip
+("4% of country development, minus 1 oil") but not the current one: the game
+changed the rule, so the minimum is now a plain floor, nothing is subtracted,
+the result is floored rather than rounded, and the development figure is the
+average, not the current one.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from datetime import datetime, timezone
 
 import discord
@@ -87,15 +67,13 @@ def _unwrap(resp) -> dict | list | None:
 def _oil_cost_per_hour(level: int, development: float) -> float:
     """Return the hourly oil cost for a single active structure of the given level.
 
-    ``minimum`` is used twice: first as a floor on the raw scaled cost, then
-    subtracted back off. See the module docstring for why — verified against
-    the in-game tooltip and real numbers, not just the game config's shape.
+    ``development`` is the country's ``averageDevelopment``; see the module
+    docstring for the formula's source.
     """
     if level not in _OIL_UPGRADE_LEVELS:
         return 0.0
     scale, minimum = _OIL_UPGRADE_LEVELS[level]
-    raw = max(minimum, round(scale * development))
-    return float(max(0, raw - minimum))
+    return float(max(minimum, math.floor(scale * development)))
 
 
 class OliegebruikCog(CommandCogBase, name="oliegebruik"):
@@ -139,10 +117,10 @@ class OliegebruikCog(CommandCogBase, name="oliegebruik"):
             await ctx.send("❌ Onverwacht antwoord van country API.", ephemeral=True)
             return
 
-        development: float = float(country_data.get("currentDevelopment") or 0)
+        development: float = float(country_data.get("averageDevelopment") or 0)
         if development <= 0:
             logger.error(
-                "oliegebruik: currentDevelopment missing/zero in country payload "
+                "oliegebruik: averageDevelopment missing/zero in country payload "
                 "(keys=%s)",
                 sorted(country_data.keys()),
             )
