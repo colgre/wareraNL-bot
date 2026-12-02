@@ -520,7 +520,6 @@ class General(commands.Cog, name="general"):
         "generate_embeds": "🖼️",
         "bonuscog": "🏭",
         "bedrijfswinstcog": "💰",
-        "buddysysteemcog": "🤝",
         "ecobuildcog": "🌱",
         "geluk": "🍀",
         "globalluck": "🌍",

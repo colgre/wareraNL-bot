@@ -1,7 +1,7 @@
 """
-/profiel — Show hidden stats about a WarEra player (via user.getUserLite).
+/profiel — Show hidden stats about a WarEra player (via user.getUserById).
 
-Displays: account creation date, health/hunger/energy/entrepreneurship bars,
+Displays: account creation date, health/hunger/energy/stamina bars,
 last skills reset (and days until next reset), cases opened, gems purchased,
 and total bounty collected.
 """
@@ -87,16 +87,19 @@ class ProfielCog(CommandCogBase, name="profiel"):
             logger.warning("profiel: search failed for %r: %s", username, exc)
             return []
 
-    async def _get_user_lite(self, user_id: str) -> Optional[dict]:
-        """Fetch getUserLite for a single user ID and unwrap the result."""
+    async def _get_user(self, user_id: str) -> Optional[dict]:
+        """Fetch getUserById for a single user ID and unwrap the result.
+
+        getUserLite no longer returns "skills", which the bars below need.
+        """
         try:
             raw = await self._client.get(
-                "/user.getUserLite",
+                "/user.getUserById",
                 params={"input": json.dumps({"userId": user_id})},
             )
             return _unwrap(raw) if isinstance(raw, dict) else None
         except Exception as exc:
-            logger.warning("profiel: getUserLite failed for %s: %s", user_id, exc)
+            logger.warning("profiel: getUserById failed for %s: %s", user_id, exc)
             return None
 
     async def _resolve_user(self, query: str) -> tuple[Optional[str], Optional[dict]]:
@@ -117,7 +120,7 @@ class ProfielCog(CommandCogBase, name="profiel"):
                 db_exact = await db.get_citizen_by_name_exact(query)
                 if db_exact:
                     uid, _ = db_exact
-                    profile = await self._get_user_lite(uid)
+                    profile = await self._get_user(uid)
                     if profile is not None:
                         return uid, profile
             except Exception:
@@ -134,7 +137,7 @@ class ProfielCog(CommandCogBase, name="profiel"):
                     match = await db.fuzzy_citizen_by_name(query, country_id=nl_country_id)
                     if match:
                         uid, _ = match
-                        profile = await self._get_user_lite(uid)
+                        profile = await self._get_user(uid)
                         if profile is not None:
                             return uid, profile
                 except Exception:
@@ -143,7 +146,7 @@ class ProfielCog(CommandCogBase, name="profiel"):
 
         candidates: list[tuple[str, dict]] = []
         for uid in user_ids:
-            profile = await self._get_user_lite(uid)
+            profile = await self._get_user(uid)
             if profile is not None:
                 candidates.append((uid, profile))
 
@@ -181,7 +184,7 @@ class ProfielCog(CommandCogBase, name="profiel"):
         interaction: discord.Interaction,
         speler: str,
     ) -> None:
-        """Fetch and display hidden player stats from getUserLite."""
+        """Fetch and display hidden player stats from getUserById."""
         await interaction.response.defer(thinking=True)
 
         client = self._client
@@ -232,7 +235,7 @@ class ProfielCog(CommandCogBase, name="profiel"):
         health_str = _skill_bar("health")
         hunger_str = _skill_bar("hunger")
         energy_str = _skill_bar("energy")
-        entrepreneurship_str = _skill_bar("entrepreneurship")
+        stamina_str = _skill_bar("stamina")
 
         # ── Rankings (cases, gems, bounty) ────────────────────────────
         rankings: dict = profile.get("rankings") or {}
@@ -310,7 +313,7 @@ class ProfielCog(CommandCogBase, name="profiel"):
         embed.add_field(name="❤️ Health", value=health_str, inline=True)
         embed.add_field(name="🍞 Hunger", value=hunger_str, inline=True)
         embed.add_field(name="⚡ Energy", value=energy_str, inline=True)
-        embed.add_field(name="💼 Entrepreneurship", value=entrepreneurship_str, inline=True)
+        embed.add_field(name="🏃 Stamina", value=stamina_str, inline=True)
         embed.add_field(name="\u200b", value="\u200b", inline=False)  # spacer
 
         embed.add_field(name="📦 Cases geopend", value=cases_str, inline=True)
