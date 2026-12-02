@@ -36,14 +36,38 @@ from discord import app_commands
 from cogs.commands._base import CommandCogBase, citizen_autocomplete
 from cogs.commands.ecobuild import (
     _CUMUL_COST,
-    _SKILL_VALUES,
     _daily_works_float,
-    _optimize_eco_skills,
     _skill_table,
     _unwrap,
 )
 
 logger = logging.getLogger("discord_bot")
+
+# Skill model from before entrepreneurship was removed and /ecobuild was
+# rewritten.  Kept here so this command behaves as it did.
+_SKILL_VALUES: dict[str, list[int]] = {
+    "entrepreneurship": [30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80],
+    "energy":           [30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130],
+    "production":       [10, 13, 16, 19, 22, 25, 28, 31, 34, 37, 40],
+    "companies":        [2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12],
+}
+
+
+def _optimize_eco_skills(free_budget: int, engine_daily_total: int):
+    """Best (ent_lvl, energy_lvl, prod_lvl, daily_pp) under the old skill model."""
+    best = None
+    for ent_l in range(11):
+        for en_l in range(11):
+            for p_l in range(11):
+                if _CUMUL_COST[ent_l] + _CUMUL_COST[en_l] + _CUMUL_COST[p_l] > free_budget:
+                    break
+                daily = engine_daily_total + _daily_works_float(
+                    _SKILL_VALUES["entrepreneurship"][ent_l]
+                    + _SKILL_VALUES["energy"][en_l]
+                ) * _SKILL_VALUES["production"][p_l]
+                if best is None or daily > best[3]:
+                    best = (ent_l, en_l, p_l, daily)
+    return best
 
 
 # ---------------------------------------------------------------------------
