@@ -1189,3 +1189,52 @@ CREATE TABLE IF NOT EXISTS mu_membership_cache (
     members_json TEXT NOT NULL,
     cached_at    TEXT NOT NULL
 );
+
+-- loot_round_alerts: "DM me ~10 minutes before this battle's round ends",
+-- created from the website's loot page (one row per Discord user + round).
+--   round_id      the round that was running when the user subscribed; the
+--                 alert is for that round only
+--   title         "Morocco vs Portugal", shown in the DM
+--   note          optional line shown in the DM (the loot the user was after)
+--   notified_at   set once the DM went out (the row is then kept briefly so the
+--                 website can show "alert sent", and pruned later)
+CREATE TABLE IF NOT EXISTS loot_round_alerts (
+    discord_user_id TEXT NOT NULL,
+    battle_id       TEXT NOT NULL,
+    round_id        TEXT NOT NULL,
+    title           TEXT NOT NULL DEFAULT '',
+    note            TEXT NOT NULL DEFAULT '',
+    created_at      INTEGER NOT NULL,
+    notified_at     INTEGER,
+    PRIMARY KEY (discord_user_id, round_id)
+);
+CREATE INDEX IF NOT EXISTS idx_loot_round_alerts_pending ON loot_round_alerts(notified_at, battle_id);
+
+-- league_snapshots: where a player / unit stood in the weekly leagues, kept
+-- because the API only ever returns the CURRENT week. Used by the website's
+-- builder: on Monday (the week just reset, nobody has damage yet) it starts
+-- from last week's final place instead of the meaningless fresh standing.
+--   kind       'personal' (subject = user id), 'mu' (subject = unit id: the
+--              unit's rank in its division group) or 'mushare' (subject = user
+--              id: the player's share of the unit's damage, 0-1)
+--   year_week  the game's week label, e.g. '2026-48'
+-- A row is overwritten by every later capture of the same week, so the last
+-- one before the Monday 00:00 UTC reset is the final standing.
+CREATE TABLE IF NOT EXISTS league_snapshots (
+    kind        TEXT NOT NULL,
+    year_week   TEXT NOT NULL,
+    subject_id  TEXT NOT NULL,
+    rank        INTEGER,
+    points      REAL,
+    share       REAL,
+    captured_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, year_week, subject_id)
+);
+
+-- league_tracked: players the builder has looked at; the website re-captures
+-- their standing in the last hour before each weekly reset.
+CREATE TABLE IF NOT EXISTS league_tracked (
+    user_id   TEXT PRIMARY KEY,
+    mu_id     TEXT,
+    last_seen INTEGER NOT NULL
+);

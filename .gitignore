@@ -9,6 +9,7 @@ docker-compose.websites.yml
 pyrightconfig.json
 database/database.db.backup.*
 database/*.json
+database/link_icons
 database/ranking_weekly/
 data/reddit_state.json
 dashboard/
