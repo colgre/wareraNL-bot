@@ -65,6 +65,8 @@ from .mercenary_contracts import MercenaryContractsMixin
 from .mu_subscriptions import MuSubscriptionsMixin
 from .mus_registry import MusRegistryMixin
 from .pill_reminders import PillRemindersMixin
+from .league_snapshots import LeagueSnapshotsMixin
+from .loot_alerts import LootAlertsMixin
 from .pill_tracking import PillTrackingMixin
 from .production import ProductionMixin
 from .intel_feed import IntelFeedMixin
@@ -109,6 +111,8 @@ class Database(
     CompanyTaxMixin,
     DamageProjectionMixin,
     PillRemindersMixin,
+    LeagueSnapshotsMixin,
+    LootAlertsMixin,
     PillTrackingMixin,
     TxCacheMixin,
     TradesMixin,

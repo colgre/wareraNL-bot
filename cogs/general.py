@@ -259,7 +259,7 @@ class General(commands.Cog, name="general"):
         # belgië / belgie → send GIF, 30% chance
         # Normalise accented variants (ë → e, ï → i) then check for exact word "belgie"
         _belgie_words = content.lower().replace("ë", "e").replace("ï", "i").split()
-        if "belgie" in _belgie_words and random.random() < 0.30:
+        if "belgie" in _belgie_words and random.random() < 0.10:
             try:
                 await message.channel.send("https://klipy.com/gifs/bumpy-ride-1")
             except discord.HTTPException as e:
@@ -520,7 +520,6 @@ class General(commands.Cog, name="general"):
         "generate_embeds": "🖼️",
         "bonuscog": "🏭",
         "bedrijfswinstcog": "💰",
-        "buddysysteemcog": "🤝",
         "ecobuildcog": "🌱",
         "geluk": "🍀",
         "globalluck": "🌍",

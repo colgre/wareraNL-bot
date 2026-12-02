@@ -450,7 +450,7 @@
         "tags": [
           "article"
         ],
-        "description": "Retrieves a paginated list of articles",
+        "description": "Retrieves a paginated list of articles. `my`, `subscriptions` and `saved` (the Saved tab, added in v0.27; checked 2026-11-23) return the API key owner's own articles, subscriptions and saved articles.",
         "summary": "Get paginated articles",
         "operationId": "article.getArticlesPaginated",
         "responses": {
@@ -529,7 +529,8 @@
                       "top",
                       "my",
                       "subscriptions",
-                      "last"
+                      "last",
+                      "saved"
                     ],
                     "description": "The type of articles to get"
                   },
@@ -6822,7 +6823,7 @@
         "tags": [
           "ranking"
         ],
-        "description": "Retrieves ranking data for the specified ranking type and optional year-week filter",
+        "description": "Retrieves ranking data for the specified ranking type and optional year-week filter Still answers, but the game's client no longer calls it; see ranking.getRankingPage.",
         "summary": "Get ranking data",
         "operationId": "ranking.getRanking",
         "responses": {
@@ -6884,7 +6885,6 @@
                       "countryActivePopulation",
                       "countryDamages",
                       "countryWealth",
-                      "countryProductionBonus",
                       "countryBounty",
                       "weeklyUserDamages",
                       "userDamages",
@@ -6898,12 +6898,16 @@
                       "userCasesOpened",
                       "userGemsPurchased",
                       "userBounty",
+                      "userMercenaryEarnings",
+                      "userSkinsOwned",
+                      "userMilestoneTiers",
+                      "userMissionsClaimed",
                       "muWeeklyDamages",
                       "muDamages",
                       "muTerrain",
                       "muWealth",
                       "muBounty",
-                      "userSkinsOwned",
+                      "muMercenaryEarnings",
                       "muReputation",
                       "allianceInitialDevelopment",
                       "allianceDevelopment",
@@ -7949,7 +7953,7 @@
         "tags": [
           "sanction"
         ],
-        "description": "Retrieves a paginated list of moderation sanctions (mutes/bans), optionally scoped to a target user or type",
+        "description": "REMOVED from the API: this procedure answers 404 \"No procedure found\" (checked 2026-11-23, replaced by the karma system). Retrieves a paginated list of moderation sanctions (mutes/bans), optionally scoped to a target user or type",
         "summary": "Get sanctions (paginated)",
         "operationId": "sanction.getPaginated",
         "responses": {
@@ -8022,7 +8026,8 @@
               }
             }
           }
-        }
+        },
+        "deprecated": true
       }
     },
     "/search.searchAnything": {
@@ -11151,7 +11156,7 @@
         "tags": [
           "upgradeConstruction"
         ],
-        "description": "Retrieves every in-progress region-upgrade construction project across the whole map. No input required. Empty array when nothing is currently under construction anywhere.",
+        "description": "Retrieves every in-progress region-upgrade construction project across the whole map. No input required. Empty array when nothing is currently under construction anywhere. Still answers, but the game's client no longer calls it (map constructions were removed in v0.28.3).",
         "summary": "Get all map-wide upgrade constructions",
         "operationId": "upgradeConstruction.getMapConstructions",
         "responses": {
@@ -13415,7 +13420,7 @@
         "tags": [
           "upgrade"
         ],
-        "description": "Found 2026-11-09 by scanning the game's frontend. Confirmed live and reachable with our normal keys. Every region upgrade in the game in one call (base, bunker, ...), about 1407 rows (~170 KB). Its real input schema is z.void(). Example trimmed to 3 rows.",
+        "description": "Found 2026-11-09 by scanning the game's frontend. Confirmed live and reachable with our normal keys. Every region upgrade in the game in one call (base, bunker, ...), about 1407 rows (~170 KB). Its real input schema is z.void(). Example trimmed to 3 rows. Still answers, but the game's client no longer calls it (map upgrades were removed in v0.28.3).",
         "summary": "Get all upgrades for the map",
         "operationId": "upgrade.getMapUpgrades",
         "responses": {
@@ -13589,6 +13594,1404 @@
                     "description": "Pagination cursor"
                   }
                 },
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/league.getUserLeague": {
+      "post": {
+        "tags": [
+          "league"
+        ],
+        "description": "Retrieves the weekly league group a player is in this week: the group itself (`kind`, `groupIndex`, `membersCount`, `ratingAvg`, `levelAvg`, `multiplier`), the player's own `points` and `rank`, and every member's rank and points. This is the data behind the League tab on profiles. Always returns the current week (`yearWeek`; it ends at `weekEndsAt`, Sunday 23:59 UTC). Added after the 2026-11 (v0.28.3) update; found by scanning the frontend and verified live (2026-11-17).",
+        "summary": "Get a player's weekly league",
+        "operationId": "league.getUserLeague",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {
+                  "yearWeek": "2026-47",
+                  "weekEndsAt": "2026-11-23T00:00:00.000Z",
+                  "league": {
+                    "_id": "6afa47f784ba77df320eee46",
+                    "kind": "regular",
+                    "groupIndex": 1808,
+                    "membersCount": 10,
+                    "ratingAvg": 45,
+                    "levelAvg": 45,
+                    "multiplier": 1.466263993000645
+                  },
+                  "me": {
+                    "points": 3304900,
+                    "rank": 5
+                  },
+                  "rows": [
+                    {
+                      "user": "6a2d6e0895ecdae622adeec1",
+                      "rank": 1,
+                      "points": 5037957,
+                      "isEligible": true
+                    },
+                    {
+                      "user": "6840c028fb821d5f96380ae0",
+                      "rank": 2,
+                      "points": 4542058,
+                      "isEligible": true
+                    }
+                  ],
+                  "placeRewards": [
+                    {
+                      "money": 220,
+                      "case1": 23,
+                      "case2": 3,
+                      "hasBadge": true
+                    },
+                    {
+                      "money": 154,
+                      "case1": 18,
+                      "case2": 1,
+                      "hasBadge": false
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "userId": {
+                    "type": "string",
+                    "description": "The unique identifier of the user",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "userId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/muLeague.getMuLeague": {
+      "post": {
+        "tags": [
+          "muLeague"
+        ],
+        "description": "Retrieves the weekly military-unit league group of a unit: one row per unit (`rank`, `points`, `seats`, `isEligible`, `division` 0-15 from Bronze III up to Master, `move` = up/stay/down for the coming week and the `pot` of prizes: money, cases, badge). `shares` and `placePots` are empty for a unit that is not in the league. Always returns the current week; an unsupported `yearWeek` input is ignored. Added after the 2026-11 (v0.28.3) update; found by scanning the frontend and verified live (2026-11-17).",
+        "summary": "Get a military unit's weekly league",
+        "operationId": "muLeague.getMuLeague",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {
+                  "yearWeek": "2026-47",
+                  "weekEndsAt": "2026-11-23T00:00:00.000Z",
+                  "rows": [
+                    {
+                      "mu": "69ee5217490d2596616862c3",
+                      "rank": 1,
+                      "points": 39691065,
+                      "seats": 24,
+                      "isEligible": true,
+                      "pot": {
+                        "money": 6960,
+                        "case1": 139,
+                        "case2": 9,
+                        "hasBadge": true
+                      },
+                      "division": 10,
+                      "move": "up"
+                    },
+                    {
+                      "mu": "69e5dc36f7b095e977052f7b",
+                      "rank": 2,
+                      "points": 36240237,
+                      "seats": 22,
+                      "isEligible": true,
+                      "pot": {
+                        "money": 4872,
+                        "case1": 93,
+                        "case2": 0,
+                        "hasBadge": false
+                      },
+                      "division": 10,
+                      "move": "up"
+                    }
+                  ],
+                  "shares": [
+                    {
+                      "user": "69fa430d8d127ccda7f7c271",
+                      "points": 3479632,
+                      "share": 0.14877517928129286,
+                      "isMember": true,
+                      "reward": {
+                        "money": 207
+                      }
+                    },
+                    {
+                      "user": "69f72214b073e43383cb5727",
+                      "points": 3304900,
+                      "share": 0.14130433620760607,
+                      "isMember": true,
+                      "reward": {
+                        "money": 197
+                      }
+                    }
+                  ],
+                  "placePots": [
+                    {
+                      "money": 6960,
+                      "case1": 139,
+                      "case2": 9,
+                      "hasBadge": true
+                    },
+                    {
+                      "money": 4872,
+                      "case1": 93,
+                      "case2": 0,
+                      "hasBadge": false
+                    }
+                  ],
+                  "league": {
+                    "_id": "6afb05dea051162b13648c43",
+                    "groupIndex": 16,
+                    "groupsCount": 105,
+                    "strengthAvg": 108221748.9,
+                    "membersCount": 10,
+                    "promoteCount": 2,
+                    "demoteCount": 2
+                  },
+                  "me": {
+                    "rank": 6,
+                    "points": 23388525,
+                    "division": 10,
+                    "multiplier": 4.64,
+                    "move": "stay"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "muId": {
+                    "type": "string",
+                    "description": "The unique identifier of the military unit",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "muId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/muLeague.getDivisionCounts": {
+      "post": {
+        "tags": [
+          "muLeague"
+        ],
+        "description": "Retrieves how many military units are in each of the 16 league divisions this week (`mus`, one number per division, apparently from the lowest division, Bronze III, up to Master) and the current `yearWeek`. Added after the 2026-11 (v0.28.3) update; found by scanning the frontend and verified live (2026-11-17).",
+        "summary": "Get unit counts per league division",
+        "operationId": "muLeague.getDivisionCounts",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {
+                  "yearWeek": "2026-47",
+                  "mus": [
+                    124,
+                    131
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/muSponsorship.getSponsorable": {
+      "post": {
+        "tags": [
+          "muSponsorship"
+        ],
+        "description": "Retrieves the military units of a country's nationality that it can sponsor as State Armies (`_id`, `name`, `membersCount`). Added after the 2026-11 (v0.28.3) update; found by scanning the frontend and verified live (2026-11-17).",
+        "summary": "Get units a country can sponsor",
+        "operationId": "muSponsorship.getSponsorable",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "_id": "695acce63ae9eac7fb6e59e1",
+                    "name": "Korps Commando's",
+                    "membersCount": 2
+                  },
+                  {
+                    "_id": "695c10139cddbde0503e0d36",
+                    "name": "De Heeren XVII",
+                    "membersCount": 25
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "countryId": {
+                    "type": "string",
+                    "description": "The unique identifier of the country",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "countryId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/muSponsorship.getByCountry": {
+      "post": {
+        "tags": [
+          "muSponsorship"
+        ],
+        "description": "Retrieves a country's State Army sponsorships split into `active`, `offered` and `past`, plus `mus`: name, member count and HQ level of every unit involved. Added after the 2026-11 (v0.28.3) update; found by scanning the frontend and verified live (2026-11-17).",
+        "summary": "Get a country's State Army sponsorships",
+        "operationId": "muSponsorship.getByCountry",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {
+                  "active": [
+                    {
+                      "_id": "6afb777627582755d948f259",
+                      "country": "6813b6d446e731854c7ac7a0",
+                      "mu": "6a1001fc6d0ebebbfd1b197b",
+                      "law": "6afb6b539d9d3599e32063c9",
+                      "status": "active",
+                      "offeredAt": "2026-11-16T21:36:54.948Z",
+                      "kickedUsers": [],
+                      "live": true,
+                      "createdAt": "2026-11-16T21:36:54.949Z",
+                      "updatedAt": "2026-11-16T21:42:13.836Z",
+                      "__v": 0,
+                      "acceptedAt": "2026-11-16T21:42:13.835Z",
+                      "acceptedBy": "69f72214b073e43383cb5727"
+                    }
+                  ],
+                  "offered": [],
+                  "past": [],
+                  "mus": {
+                    "6a1001fc6d0ebebbfd1b197b": {
+                      "name": "Henk",
+                      "membersCount": 25,
+                      "hqLevel": 4
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "countryId": {
+                    "type": "string",
+                    "description": "The unique identifier of the country",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "countryId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/muSponsorship.getActiveByCountryPaginated": {
+      "post": {
+        "tags": [
+          "muSponsorship"
+        ],
+        "description": "Retrieves the active State Army sponsorships of a country with the `mus` lookup (name, member count, HQ level). Paginated with `limit` and `cursor`. Added after the 2026-11 (v0.28.3) update; found by scanning the frontend and verified live (2026-11-17).",
+        "summary": "Get a country's active State Armies (paginated)",
+        "operationId": "muSponsorship.getActiveByCountryPaginated",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {
+                  "items": [
+                    {
+                      "_id": "6afb777627582755d948f259",
+                      "country": "6813b6d446e731854c7ac7a0",
+                      "mu": "6a1001fc6d0ebebbfd1b197b",
+                      "law": "6afb6b539d9d3599e32063c9",
+                      "status": "active",
+                      "offeredAt": "2026-11-16T21:36:54.948Z",
+                      "kickedUsers": [],
+                      "live": true,
+                      "createdAt": "2026-11-16T21:36:54.949Z",
+                      "updatedAt": "2026-11-16T21:42:13.836Z",
+                      "__v": 0,
+                      "acceptedAt": "2026-11-16T21:42:13.835Z",
+                      "acceptedBy": "69f72214b073e43383cb5727"
+                    }
+                  ],
+                  "mus": {
+                    "6a1001fc6d0ebebbfd1b197b": {
+                      "name": "Henk",
+                      "membersCount": 25,
+                      "hqLevel": 4
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "countryId": {
+                    "type": "string",
+                    "description": "The unique identifier of the country",
+                    "minLength": 1
+                  },
+                  "limit": {
+                    "type": "number",
+                    "description": "Maximum number of items to return"
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Opaque cursor: pass the `nextCursor` of the previous response"
+                  }
+                },
+                "required": [
+                  "countryId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/muSponsorship.getForMu": {
+      "post": {
+        "tags": [
+          "muSponsorship"
+        ],
+        "description": "Retrieves the State Army sponsorship of a unit (country, law, status, `offeredAt`, `acceptedAt`, `acceptedBy`, `kickedUsers`). Returns `null` for a unit that is not sponsored. Added after the 2026-11 (v0.28.3) update; found by scanning the frontend and verified live (2026-11-17).",
+        "summary": "Get a unit's State Army sponsorship",
+        "operationId": "muSponsorship.getForMu",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {
+                  "_id": "6afb777627582755d948f259",
+                  "country": "6813b6d446e731854c7ac7a0",
+                  "mu": "6a1001fc6d0ebebbfd1b197b",
+                  "law": "6afb6b539d9d3599e32063c9",
+                  "status": "active",
+                  "offeredAt": "2026-11-16T21:36:54.948Z",
+                  "kickedUsers": [],
+                  "live": true,
+                  "createdAt": "2026-11-16T21:36:54.949Z",
+                  "updatedAt": "2026-11-16T21:42:13.836Z",
+                  "__v": 0,
+                  "acceptedAt": "2026-11-16T21:42:13.835Z",
+                  "acceptedBy": "69f72214b073e43383cb5727"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "muId": {
+                    "type": "string",
+                    "description": "The unique identifier of the military unit",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "muId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/stateArmyExpense.getOverview": {
+      "post": {
+        "tags": [
+          "stateArmyExpense"
+        ],
+        "description": "Retrieves what a country spends on its State Armies, totalled `byKind` (`hqOil` = HQ oil, `sponsorLaw`), `byUnit` and `byDay`. Added after the 2026-11 (v0.28.3) update; found by scanning the frontend and verified live (2026-11-17).",
+        "summary": "Get a country's State Army expense totals",
+        "operationId": "stateArmyExpense.getOverview",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {
+                  "byKind": [
+                    {
+                      "kind": "sponsorLaw",
+                      "quantity": 3330,
+                      "money": 0
+                    },
+                    {
+                      "kind": "hqOil",
+                      "quantity": 130,
+                      "money": 0
+                    }
+                  ],
+                  "byUnit": [
+                    {
+                      "mu": "6a1001fc6d0ebebbfd1b197b",
+                      "kind": "sponsorLaw",
+                      "quantity": 3330,
+                      "money": 0
+                    },
+                    {
+                      "mu": "6a1001fc6d0ebebbfd1b197b",
+                      "kind": "hqOil",
+                      "quantity": 130,
+                      "money": 0
+                    }
+                  ],
+                  "byDay": []
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "countryId": {
+                    "type": "string",
+                    "description": "The unique identifier of the country",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "countryId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/stateArmyExpense.getLedger": {
+      "post": {
+        "tags": [
+          "stateArmyExpense"
+        ],
+        "description": "Retrieves the individual State Army expense entries of a country, newest first (`day`, `kind`, `mu`, `itemCode`, `quantity`, `at`). Paginated with `limit` and `cursor`. Added after the 2026-11 (v0.28.3) update; found by scanning the frontend and verified live (2026-11-17).",
+        "summary": "Get a country's State Army expense ledger",
+        "operationId": "stateArmyExpense.getLedger",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {
+                  "items": [
+                    {
+                      "_id": "6afb9907210e1f6adee2a240",
+                      "day": "2026-11-17",
+                      "country": "6813b6d446e731854c7ac7a0",
+                      "kind": "hqOil",
+                      "mu": "6a1001fc6d0ebebbfd1b197b",
+                      "__v": 0,
+                      "at": "2026-11-17T10:00:04.702Z",
+                      "createdAt": "2026-11-17T00:00:07.218Z",
+                      "itemCode": "oil",
+                      "quantity": 110,
+                      "updatedAt": "2026-11-17T10:00:04.703Z"
+                    },
+                    {
+                      "_id": "6afb7ce4210e1f6adee27e3d",
+                      "day": "2026-11-16",
+                      "country": "6813b6d446e731854c7ac7a0",
+                      "kind": "hqOil",
+                      "mu": "6a1001fc6d0ebebbfd1b197b",
+                      "__v": 0,
+                      "at": "2026-11-16T23:00:04.271Z",
+                      "createdAt": "2026-11-16T22:00:04.323Z",
+                      "itemCode": "oil",
+                      "quantity": 20,
+                      "updatedAt": "2026-11-16T23:00:04.272Z"
+                    }
+                  ],
+                  "nextCursor": "v2.W3sidCI6ImRhdGUiLCJ2IjoiMjAyNi0xMS0xNlQyMzowMDowNC4yNzFaIn0seyJ0Ijoic3RyIiwidiI6IjZhZmI3Y2U0MjEwZTFmNmFkZWUyN2UzZCJ9XQ"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "countryId": {
+                    "type": "string",
+                    "description": "The unique identifier of the country",
+                    "minLength": 1
+                  },
+                  "limit": {
+                    "type": "number",
+                    "description": "Maximum number of items to return"
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Opaque cursor: pass the `nextCursor` of the previous response"
+                  }
+                },
+                "required": [
+                  "countryId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ranking.getRankingPage": {
+      "post": {
+        "tags": [
+          "ranking"
+        ],
+        "description": "Retrieves one page of a ranking, best rank first (20 items by default). Paginated with `limit` and `cursor` (`nextCursor` of the previous response). Replaces `ranking.getRanking`, which the game's client no longer calls but still answers. Added after the 2026-11 (v0.28.3) update; found by scanning the frontend and verified live (2026-11-17).",
+        "summary": "Get a ranking page",
+        "operationId": "ranking.getRankingPage",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {
+                  "items": [
+                    {
+                      "_id": "6afb0a039a44817005e46293",
+                      "type": "countryDamages",
+                      "country": "6813b6d446e731854c7ac79c",
+                      "value": 47964830749,
+                      "rank": 1,
+                      "tier": "master"
+                    },
+                    {
+                      "_id": "6afb0a039a44817005e46294",
+                      "type": "countryDamages",
+                      "country": "6813b6d446e731854c7ac7a0",
+                      "value": 32226336795,
+                      "rank": 2,
+                      "tier": "diamond"
+                    }
+                  ],
+                  "nextCursor": "v2.W3sidCI6Im51bSIsInYiOjJ9LHsidCI6InN0ciIsInYiOiI2YWZiMGEwMzlhNDQ4MTcwMDVlNDYyOTQifV0",
+                  "ranking": {
+                    "type": "countryDamages",
+                    "tierValues": {
+                      "bronze": 90826906,
+                      "silver": 1165010129,
+                      "gold": 2011792874,
+                      "platinum": 5015822261,
+                      "diamond": 16906125408,
+                      "master": 47964830749
+                    },
+                    "count": 181,
+                    "updatedAt": "2026-11-17T10:00:29.625Z"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "rankingType": {
+                    "type": "string",
+                    "enum": [
+                      "weeklyCountryDamages",
+                      "weeklyCountryDamagesPerCitizen",
+                      "countryRegionDiff",
+                      "countryDevelopment",
+                      "countryActivePopulation",
+                      "countryDamages",
+                      "countryWealth",
+                      "countryBounty",
+                      "weeklyUserDamages",
+                      "userDamages",
+                      "userWealth",
+                      "userLevel",
+                      "userReferrals",
+                      "userSubscribers",
+                      "userTerrain",
+                      "userPremiumMonths",
+                      "userPremiumGifts",
+                      "userCasesOpened",
+                      "userGemsPurchased",
+                      "userBounty",
+                      "userMercenaryEarnings",
+                      "userSkinsOwned",
+                      "userMilestoneTiers",
+                      "userMissionsClaimed",
+                      "muWeeklyDamages",
+                      "muDamages",
+                      "muTerrain",
+                      "muWealth",
+                      "muBounty",
+                      "muMercenaryEarnings",
+                      "muReputation",
+                      "allianceInitialDevelopment",
+                      "allianceDevelopment",
+                      "allianceWeeklyDamages",
+                      "allianceDamages",
+                      "alliancePopulation",
+                      "allianceWeeklyDamagesPerCitizen"
+                    ],
+                    "description": "The type of ranking"
+                  },
+                  "limit": {
+                    "type": "number",
+                    "description": "Maximum number of items to return (1-50; larger values are rejected with a 400)",
+                    "maximum": 50
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Opaque cursor: the `nextCursor` of the previous response"
+                  }
+                },
+                "required": [
+                  "rankingType"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ranking.getRankingAround": {
+      "post": {
+        "tags": [
+          "ranking"
+        ],
+        "description": "Retrieves the ranking rows directly around an entity (the entity itself plus the one directly above and the one directly below it, when they exist). Added after the 2026-11 (v0.28.3) update; found by scanning the frontend and verified live (2026-11-17).",
+        "summary": "Get the ranking around an entity",
+        "operationId": "ranking.getRankingAround",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "_id": "6afb0a039a44817005e46293",
+                    "type": "countryDamages",
+                    "country": "6813b6d446e731854c7ac79c",
+                    "value": 47964830749,
+                    "rank": 1,
+                    "tier": "master"
+                  },
+                  {
+                    "_id": "6afb0a039a44817005e46294",
+                    "type": "countryDamages",
+                    "country": "6813b6d446e731854c7ac7a0",
+                    "value": 32226336795,
+                    "rank": 2,
+                    "tier": "diamond"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "rankingType": {
+                    "type": "string",
+                    "enum": [
+                      "weeklyCountryDamages",
+                      "weeklyCountryDamagesPerCitizen",
+                      "countryRegionDiff",
+                      "countryDevelopment",
+                      "countryActivePopulation",
+                      "countryDamages",
+                      "countryWealth",
+                      "countryBounty",
+                      "weeklyUserDamages",
+                      "userDamages",
+                      "userWealth",
+                      "userLevel",
+                      "userReferrals",
+                      "userSubscribers",
+                      "userTerrain",
+                      "userPremiumMonths",
+                      "userPremiumGifts",
+                      "userCasesOpened",
+                      "userGemsPurchased",
+                      "userBounty",
+                      "userMercenaryEarnings",
+                      "userSkinsOwned",
+                      "userMilestoneTiers",
+                      "userMissionsClaimed",
+                      "muWeeklyDamages",
+                      "muDamages",
+                      "muTerrain",
+                      "muWealth",
+                      "muBounty",
+                      "muMercenaryEarnings",
+                      "muReputation",
+                      "allianceInitialDevelopment",
+                      "allianceDevelopment",
+                      "allianceWeeklyDamages",
+                      "allianceDamages",
+                      "alliancePopulation",
+                      "allianceWeeklyDamagesPerCitizen"
+                    ],
+                    "description": "The type of ranking"
+                  },
+                  "entityId": {
+                    "type": "string",
+                    "description": "The unique identifier of the user, country, military unit or alliance, matching the ranking type",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "rankingType",
+                  "entityId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rankingSnapshot.getEntityRecentRanks": {
+      "post": {
+        "tags": [
+          "rankingSnapshot"
+        ],
+        "description": "Retrieves an entity's daily rank per ranking type over the most recent days (`days` and, per ranking type, a `ranks` array of the same length with `null` where no rank was stored). Rankings keep a daily history only since the 2026-11 update. Added after the 2026-11 (v0.28.3) update; found by scanning the frontend and verified live (2026-11-17).",
+        "summary": "Get an entity's recent daily ranks",
+        "operationId": "rankingSnapshot.getEntityRecentRanks",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {
+                  "days": [
+                    "2026-11-07",
+                    "2026-11-08"
+                  ],
+                  "ranks": {
+                    "weeklyCountryDamages": [
+                      null,
+                      null
+                    ],
+                    "weeklyCountryDamagesPerCitizen": [
+                      null,
+                      null
+                    ],
+                    "countryRegionDiff": [
+                      null,
+                      null
+                    ],
+                    "countryDevelopment": [
+                      null,
+                      null
+                    ],
+                    "countryActivePopulation": [
+                      null,
+                      null
+                    ],
+                    "countryDamages": [
+                      null,
+                      null
+                    ],
+                    "countryWealth": [
+                      null,
+                      null
+                    ],
+                    "countryBounty": [
+                      null,
+                      null
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "entityId": {
+                    "type": "string",
+                    "description": "The unique identifier of the user, country, military unit or alliance",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "entityId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rankingSnapshot.getHistory": {
+      "post": {
+        "tags": [
+          "rankingSnapshot"
+        ],
+        "description": "Retrieves the daily history (`day`, `rank`, `value`, `count` = entities in the ranking) of one entity in one ranking type. This feeds the rank charts. History starts with the 2026-11 update. Added after the 2026-11 (v0.28.3) update; found by scanning the frontend and verified live (2026-11-17). Gems history (`userGemsPurchased`) is private: for another player it answers 403 \"Only the player can see this history\". Wealth history (`userWealth`) still answers for any player through the API (checked 2026-11-23), although the 2026-11 patch notes call it private.",
+        "summary": "Get an entity's rank history",
+        "operationId": "rankingSnapshot.getHistory",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "day": "2026-11-16",
+                    "rank": 2,
+                    "value": 32189304060,
+                    "count": 181
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "entityId": {
+                    "type": "string",
+                    "description": "The unique identifier of the user, country, military unit or alliance",
+                    "minLength": 1
+                  },
+                  "rankingType": {
+                    "type": "string",
+                    "enum": [
+                      "weeklyCountryDamages",
+                      "weeklyCountryDamagesPerCitizen",
+                      "countryRegionDiff",
+                      "countryDevelopment",
+                      "countryActivePopulation",
+                      "countryDamages",
+                      "countryWealth",
+                      "countryBounty",
+                      "weeklyUserDamages",
+                      "userDamages",
+                      "userWealth",
+                      "userLevel",
+                      "userReferrals",
+                      "userSubscribers",
+                      "userTerrain",
+                      "userPremiumMonths",
+                      "userPremiumGifts",
+                      "userCasesOpened",
+                      "userGemsPurchased",
+                      "userBounty",
+                      "userMercenaryEarnings",
+                      "userSkinsOwned",
+                      "userMilestoneTiers",
+                      "userMissionsClaimed",
+                      "muWeeklyDamages",
+                      "muDamages",
+                      "muTerrain",
+                      "muWealth",
+                      "muBounty",
+                      "muMercenaryEarnings",
+                      "muReputation",
+                      "allianceInitialDevelopment",
+                      "allianceDevelopment",
+                      "allianceWeeklyDamages",
+                      "allianceDamages",
+                      "alliancePopulation",
+                      "allianceWeeklyDamagesPerCitizen"
+                    ],
+                    "description": "The type of ranking"
+                  },
+                  "range": {
+                    "type": "string",
+                    "enum": [
+                      "7d",
+                      "30d",
+                      "90d",
+                      "1y"
+                    ],
+                    "description": "How far back to go"
+                  }
+                },
+                "required": [
+                  "entityId",
+                  "rankingType",
+                  "range"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rankingSnapshot.getPreviousRanks": {
+      "post": {
+        "tags": [
+          "rankingSnapshot"
+        ],
+        "description": "Retrieves the rank each given entity had in the previous daily snapshot, as a map `entityId -> rank`. Used for the places gained or lost since yesterday on the leaderboards. Added after the 2026-11 (v0.28.3) update; found by scanning the frontend and verified live (2026-11-17).",
+        "summary": "Get entities' previous ranks",
+        "operationId": "rankingSnapshot.getPreviousRanks",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {
+                  "6813b6d446e731854c7ac7a0": 2
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "rankingType": {
+                    "type": "string",
+                    "enum": [
+                      "weeklyCountryDamages",
+                      "weeklyCountryDamagesPerCitizen",
+                      "countryRegionDiff",
+                      "countryDevelopment",
+                      "countryActivePopulation",
+                      "countryDamages",
+                      "countryWealth",
+                      "countryBounty",
+                      "weeklyUserDamages",
+                      "userDamages",
+                      "userWealth",
+                      "userLevel",
+                      "userReferrals",
+                      "userSubscribers",
+                      "userTerrain",
+                      "userPremiumMonths",
+                      "userPremiumGifts",
+                      "userCasesOpened",
+                      "userGemsPurchased",
+                      "userBounty",
+                      "userMercenaryEarnings",
+                      "userSkinsOwned",
+                      "userMilestoneTiers",
+                      "userMissionsClaimed",
+                      "muWeeklyDamages",
+                      "muDamages",
+                      "muTerrain",
+                      "muWealth",
+                      "muBounty",
+                      "muMercenaryEarnings",
+                      "muReputation",
+                      "allianceInitialDevelopment",
+                      "allianceDevelopment",
+                      "allianceWeeklyDamages",
+                      "allianceDamages",
+                      "alliancePopulation",
+                      "allianceWeeklyDamagesPerCitizen"
+                    ],
+                    "description": "The type of ranking"
+                  },
+                  "entityIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "The unique identifiers of the entities to look up"
+                  }
+                },
+                "required": [
+                  "rankingType",
+                  "entityIds"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/battleRanking.getPrivateMercenaryDamage": {
+      "post": {
+        "tags": [
+          "battleRanking"
+        ],
+        "description": "Retrieves the total damage dealt by Private Mercenary units per side of a battle (`attacker`, `defender`). Added after the 2026-11 (v0.28.3) update; found by scanning the frontend and verified live (2026-11-17).",
+        "summary": "Get private mercenary damage in a battle",
+        "operationId": "battleRanking.getPrivateMercenaryDamage",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {
+                  "attacker": 4829,
+                  "defender": 40727
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "battleId": {
+                    "type": "string",
+                    "description": "The unique identifier of the battle",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "battleId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mercenaryContractAuction.getBidEligibility": {
+      "post": {
+        "tags": [
+          "mercenaryContractAuction"
+        ],
+        "description": "Checks whether a military unit may bid on the given auctions (units with government members may only bid up to a limit since the 2026-11 update). Returns an empty object when no auction ids are given. The value shape for a running auction could not be observed (none was active). Added after the 2026-11 (v0.28.3) update; found by scanning the frontend and verified live (2026-11-17).",
+        "summary": "Get a unit's bid eligibility for auctions",
+        "operationId": "mercenaryContractAuction.getBidEligibility",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {}
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "muId": {
+                    "type": "string",
+                    "description": "The unique identifier of the military unit",
+                    "minLength": 1
+                  },
+                  "auctionIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "The auctions to check"
+                  }
+                },
+                "required": [
+                  "muId",
+                  "auctionIds"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/skinStudio.getImageVersions": {
+      "post": {
+        "tags": [
+          "skinStudio"
+        ],
+        "description": "Retrieves a map of skin image key to version number (a timestamp used to bust image caches). Added after the 2026-11 (v0.28.3) update; found by scanning the frontend and verified live (2026-11-17).",
+        "summary": "Get skin image versions",
+        "operationId": "skinStudio.getImageVersions",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {
+                  "arabianBoots": 1793477122663,
+                  "arabianChest": 1793477122740,
+                  "arabianGloves": 1793477122647,
+                  "arabianGun": 1793477124484,
+                  "arabianHelmet": 1793477123753,
+                  "arabianJet": 1793478750841,
+                  "arabianKnife": 1793477123798,
+                  "arabianPants": 1793477124421,
+                  "arabianRifle": 1793477124544,
+                  "arabianSniper": 1793477125209,
+                  "arabianTank": 1793488941821,
+                  "harlequinBoots": 1793476600001,
+                  "harlequinChest": 1793476737790,
+                  "harlequinGloves": 1793476736715,
+                  "harlequinHeavyAmmo": 1793476602063,
+                  "harlequinHelmet": 1793476736172,
+                  "harlequinJet": 1793476597751,
+                  "harlequinKnife": 1793476601605,
+                  "harlequinPants": 1793476737278,
+                  "harlequinSniper": 1793478453247,
+                  "harlequinTank": 1793476748483,
+                  "khanBoots": 1793476974230,
+                  "khanChest": 1793476974219,
+                  "khanGloves": 1793476974271,
+                  "khanGun": 1793476976545
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/subGiftDrop.getView": {
+      "post": {
+        "tags": [
+          "subGiftDrop"
+        ],
+        "description": "Retrieves a giveaway (Supporter Plan or gems) posted in a chat or an article: `dropperUserId`, `articleId`, `prize` (`supporterPlan` / `gems`), `count` (number of winners), `gems` (total value), `durationHours`, `endsAt`, `entrantsCount`, the last 8 `recentEntrantIds`, `isDrawn`, `winnerUserIds` and `hasJoined` (always `false` for an API key). Answers 404 \"Giveaway not found.\" for an unknown id. Added after the 2026-11-23 giveaways update; found by scanning the frontend and verified live (2026-11-23).",
+        "summary": "Get a giveaway",
+        "operationId": "subGiftDrop.getView",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {
+                  "dropId": "6b03773970fa040358cec942",
+                  "dropperUserId": "697508c6140a977301a77ff3",
+                  "articleId": "6b03775170fa040358cef7b7",
+                  "prize": "supporterPlan",
+                  "count": 2,
+                  "gems": 1200,
+                  "durationHours": 72,
+                  "isDraft": false,
+                  "endsAt": "2026-11-25T23:14:31.654Z",
+                  "entrantsCount": 22,
+                  "recentEntrantIds": [
+                    "6976214779086ae8bf9daa6a",
+                    "69df4554056e34a9568f2e81",
+                    "6a00b1bbbb050d500c26e220"
+                  ],
+                  "isDrawn": false,
+                  "winnerUserIds": [],
+                  "hasJoined": false
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "dropId": {
+                    "type": "string",
+                    "description": "The unique identifier of the giveaway. Articles embed it as `data-giveaway-id` in their content (`article.getArticleById`); chat giveaways carry it in the message.",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "dropId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/subGiftDrop.getEntrants": {
+      "post": {
+        "tags": [
+          "subGiftDrop"
+        ],
+        "description": "Retrieves the players who joined a giveaway, newest first (`user`, `createdAt`). Paginated with `limit` (max 100) and `cursor`. Added after the 2026-11-23 giveaways update; found by scanning the frontend and verified live (2026-11-23).",
+        "summary": "Get a giveaway's entrants",
+        "operationId": "subGiftDrop.getEntrants",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {
+                  "items": [
+                    {
+                      "_id": "6b03e58be725ec7545eec762",
+                      "user": "69b865d05b52ef35346458a8",
+                      "createdAt": "2026-11-23T07:04:43.318Z"
+                    },
+                    {
+                      "_id": "6b03e14ecf0742e25a235fb6",
+                      "user": "6a1337d0783b19ac3a839574",
+                      "createdAt": "2026-11-23T06:46:38.278Z"
+                    }
+                  ],
+                  "nextCursor": "v2.W3sidCI6ImRhdGUiLCJ2IjoiMjAyNi0xMS0yM1QwNjo0NDowOC4xNDVaIn0seyJ0Ijoic3RyIiwidiI6IjZiMDNlMGI4MDAzMWNjYzM3MDg1NzZmMyJ9XQ"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "dropId": {
+                    "type": "string",
+                    "description": "The unique identifier of the giveaway. Articles embed it as `data-giveaway-id` in their content (`article.getArticleById`); chat giveaways carry it in the message.",
+                    "minLength": 1
+                  },
+                  "limit": {
+                    "type": "number",
+                    "description": "Maximum number of entrants to return",
+                    "minimum": 1,
+                    "maximum": 100
+                  },
+                  "cursor": {
+                    "type": "string",
+                    "description": "Opaque cursor: pass the `nextCursor` of the previous response"
+                  }
+                },
+                "required": [
+                  "dropId"
+                ],
                 "additionalProperties": false
               }
             }

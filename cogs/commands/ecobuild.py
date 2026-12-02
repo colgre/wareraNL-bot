@@ -2,15 +2,18 @@
 /ecobuild <speler?> — Optimal eco skill distribution for maximum daily production.
 
 Shows:
-- Current eco skill levels (Entrepreneurship, Energy, Production, Companies)
+- Current eco skill levels (Energy, Production, Companies, Management)
 - Current daily production from manual work + automated engines (AE)
 - Optimal SP distribution for max production (assuming full skill reset)
 
 Formulas
 --------
-- Daily work actions (entrepreneurship): floor(0.24 × ent_value)
-- Manual production per day:             daily_works × production_value
-- AE production per day (per company):   engine_level × 24 (max level 7 = 168 pts/day)
+- Daily work actions:           energy × 0.1 regen/h × 24h / 10 energy per action
+- Manual production per day:    daily_works × production_value × (1 + bonus)
+- AE production per day:        engine_level × 24 per company (max level 7 = 168)
+
+Entrepreneurship no longer exists (Nov 2026): working in your own company costs
+energy and adds your Production value to the company.
 """
 
 from __future__ import annotations
@@ -35,16 +38,15 @@ logger = logging.getLogger("discord_bot")
 
 # Value per skill level 0–10
 _SKILL_VALUES: dict[str, list[int]] = {
-    "entrepreneurship": [30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80],
-    "energy":           [30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130],
-    "production":       [10, 13, 16, 19, 22, 25, 28, 31, 34, 37, 40],
-    "companies":        [2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12],
+    "energy":     [100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200],
+    "production": [30, 33, 36, 39, 42, 45, 48, 51, 54, 57, 60],
+    "companies":  [2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12],
 }
 
 # Cumulative SP cost to reach level N (levels 0–10)
 _CUMUL_COST: list[int] = [0, 1, 3, 6, 10, 15, 21, 28, 36, 45, 55]
 
-_COST_PER_ACTION: int = 10        # energy/entrepreneurship consumed per work action
+_COST_PER_ACTION: int = 10        # energy consumed per work action
 _REGEN_DIVISOR: int = 10          # bar regenerates value/10 per hour (10 %/hr)
 _ENGINE_DAILY_PER_LEVEL: int = 24  # automated engine: 24 pts per level per day
 _ENGINE_MAX_LEVEL: int = 7         # max upgradeable level
@@ -78,21 +80,26 @@ def _engine_cycle_daily(engine_level: int) -> int:
     return _ENGINE_DAILY_PER_LEVEL * min(max(0, engine_level), _ENGINE_MAX_LEVEL)
 
 
-def _daily_prod(
-    ent_val: int,
-    energy_val: int,
-    prod_val: int,
-    engine_daily_total: int,
-    ent_prod_mult: float = 1.0,
-) -> float:
-    """Total daily production points: manual work (ent + energy bars) + all engines.
+def _manual_pp(energy_val: int, prod_val: int, prod_mult: float = 1.0) -> float:
+    """Daily production points from spending the energy bar on own-company work."""
+    return _daily_works_float(energy_val) * prod_val * prod_mult
 
-    *ent_prod_mult* applies the company production bonus to entrepreneurship
-    work actions only — energy work is unaffected by the production bonus.
+
+def _skill_value(skill_name: str, level: int, bonus: int = 0) -> int:
+    """Effective value at *level*, plus the player's prestige/strategic *bonus*."""
+    return _SKILL_VALUES[skill_name][level] + bonus
+
+
+def _skill_bonus(profile: dict, skill_name: str) -> int:
+    """Value the player has on top of their SP level (prestige + strategic resources).
+
+    These survive a skill reset, so the optimizer must add them to every level.
     """
-    ent_pp = _daily_works_float(ent_val) * prod_val * ent_prod_mult
-    energy_pp = _daily_works_float(energy_val) * prod_val
-    return ent_pp + energy_pp + engine_daily_total
+    entry = (profile.get("skills") or {}).get(skill_name)
+    if not isinstance(entry, dict) or entry.get("total") is None:
+        return 0
+    level = min(max(0, entry.get("level", 0) or 0), 10)
+    return int(entry["total"]) - _SKILL_VALUES[skill_name][level]
 
 
 def _eco_sp_budget(profile: dict) -> int:
@@ -135,11 +142,11 @@ def _skill_table(
 
 
 def _extract_skill(profile: dict, skill_name: str) -> tuple[int, int]:
-    """Return (level, effective_value) for *skill_name* from a getUserLite response."""
+    """Return (level, effective_value) for *skill_name* from a getUserById response."""
     entry = (profile.get("skills") or {}).get(skill_name)
     if isinstance(entry, dict):
         lvl = max(0, entry.get("level", 0) or 0)
-        val = entry.get("value") or _SKILL_VALUES[skill_name][min(lvl, 10)]
+        val = entry.get("total") or entry.get("value") or _SKILL_VALUES[skill_name][min(lvl, 10)]
         return min(lvl, 10), int(val)
     return 0, _SKILL_VALUES[skill_name][0]
 
@@ -308,93 +315,43 @@ def _build_ae_advice(
     return actions
 
 
-def _optimize_production_v2(
-    eco_budget: int,
-    company_ae_sorted: list[int],
-    ent_prod_mult: float = 1.0,
-) -> tuple[int, int, int, int, int, float] | None:
-    """Find the best (ent_lvl, energy_lvl, prod_lvl, comp_lvl, n_companies, daily).
-
-    Both entrepreneurship and energy bars contribute to manual work actions, so
-    the optimizer allocates SP across all four eco skill axes plus companies.
-
-    company_ae_sorted: per-company AE daily production, sorted descending
-                       (best companies first — we always keep the top-N).
-    ent_prod_mult: production bonus multiplier for entrepreneurship work only.
-    """
-    n_owned = len(company_ae_sorted)
-    best: tuple[int, int, int, int, int, float] | None = None
-
-    for n_active in range(n_owned + 1):
-        min_comp_lvl = next(
-            (lvl for lvl in range(11) if _SKILL_VALUES["companies"][lvl] >= max(n_active, 2)),
-            10,
-        )
-        comp_sp = _CUMUL_COST[min_comp_lvl]
-        if comp_sp > eco_budget:
-            continue
-
-        ae_total = sum(company_ae_sorted[:n_active])
-        remaining = eco_budget - comp_sp
-
-        for e_lvl in range(11):
-            e_cost = _CUMUL_COST[e_lvl]
-            if e_cost > remaining:
-                break
-            for en_lvl in range(11):
-                en_cost = _CUMUL_COST[en_lvl]
-                if e_cost + en_cost > remaining:
-                    break
-                for p_lvl in range(11):
-                    if e_cost + en_cost + _CUMUL_COST[p_lvl] <= remaining:
-                        daily = _daily_prod(
-                            _SKILL_VALUES["entrepreneurship"][e_lvl],
-                            _SKILL_VALUES["energy"][en_lvl],
-                            _SKILL_VALUES["production"][p_lvl],
-                            ae_total,
-                            ent_prod_mult,
-                        )
-                        if best is None:
-                            best = (e_lvl, en_lvl, p_lvl, min_comp_lvl, n_active, daily)
-                        elif daily > best[5]:
-                            best = (e_lvl, en_lvl, p_lvl, min_comp_lvl, n_active, daily)
-
-    return best
-
-
 def _optimize_eco_skills(
     free_budget: int,
-    engine_daily_total: int,
-    ent_prod_mult: float = 1.0,
-) -> tuple[int, int, int, float] | None:
-    """Find the best (ent_lvl, energy_lvl, prod_lvl, daily_pp) with fixed engine contribution.
+    company_ae: list[int],
+    prod_mult: float = 1.0,
+    bonuses: Optional[dict[str, int]] = None,
+) -> tuple[int, int, int, int, int, float] | None:
+    """Find the SP split with the highest daily production.
 
-    Companies and workers SP are already locked in; this optimizer only allocates
-    the remaining *free_budget* across entrepreneurship, energy, and production.
+    *free_budget* is the SP left after Management; it is divided over Energy,
+    Production and Companies.  The Companies level decides how many of the
+    owned companies run (the best engines first), so the optimizer weighs an
+    extra engine against more manual production.
+
+    Returns ``(comp_lvl, energy_lvl, prod_lvl, n_active, engine_daily, daily)``.
     """
-    best: tuple[int, int, int, float] | None = None
-    best_daily: float = -1.0
-    for ent_l in range(11):
-        if _CUMUL_COST[ent_l] > free_budget:
+    bonuses = bonuses or {}
+    ae_sorted = sorted(company_ae, reverse=True)
+    best: tuple[int, int, int, int, int, float] | None = None
+    for comp_l in range(11):
+        if _CUMUL_COST[comp_l] > free_budget:
             break
+        n_active = min(_skill_value("companies", comp_l, bonuses.get("companies", 0)), len(ae_sorted))
+        engine_daily = sum(ae_sorted[:n_active])
         for en_l in range(11):
-            if _CUMUL_COST[ent_l] + _CUMUL_COST[en_l] > free_budget:
+            if _CUMUL_COST[comp_l] + _CUMUL_COST[en_l] > free_budget:
                 break
             for p_l in range(11):
-                if _CUMUL_COST[ent_l] + _CUMUL_COST[en_l] + _CUMUL_COST[p_l] > free_budget:
+                if _CUMUL_COST[comp_l] + _CUMUL_COST[en_l] + _CUMUL_COST[p_l] > free_budget:
                     break
-                daily = _daily_prod(
-                    _SKILL_VALUES["entrepreneurship"][ent_l],
-                    _SKILL_VALUES["energy"][en_l],
-                    _SKILL_VALUES["production"][p_l],
-                    engine_daily_total,
-                    ent_prod_mult,
+                daily = engine_daily + _manual_pp(
+                    _skill_value("energy", en_l, bonuses.get("energy", 0)),
+                    _skill_value("production", p_l, bonuses.get("production", 0)),
+                    prod_mult,
                 )
-                if daily > best_daily:
-                    best = (ent_l, en_l, p_l, daily)
-                    best_daily = daily
+                if best is None or daily > best[5]:
+                    best = (comp_l, en_l, p_l, n_active, engine_daily, daily)
     return best
-
 
 
 def _unwrap(resp: object) -> object:
@@ -435,13 +392,13 @@ class EcoBuildCog(CommandCogBase, name="ecobuild"):
     async def _get_user_profile(self, user_id: str) -> Optional[dict]:
         try:
             raw = await self._client.get(
-                "/user.getUserLite",
+                "/user.getUserById",
                 params={"input": json.dumps({"userId": user_id})},
             )
             data = _unwrap(raw)
             return data if isinstance(data, dict) else None
         except Exception as exc:
-            logger.warning("ecobuild: getUserLite failed for %s: %s", user_id, exc)
+            logger.warning("ecobuild: getUserById failed for %s: %s", user_id, exc)
             return None
 
     async def _resolve_user(self, query: str) -> tuple[Optional[str], Optional[dict]]:
@@ -612,26 +569,16 @@ class EcoBuildCog(CommandCogBase, name="ecobuild"):
         # 4 SP per level (verified from damage_calc.py)
         total_sp = player_level * 4
 
-        # Companies skill: minimum level needed to run n_companies companies
-        if n_companies == 0:
-            comp_lvl = 0
-        else:
-            comp_lvl = next(
-                (lvl for lvl in range(11) if _SKILL_VALUES["companies"][lvl] >= n_companies),
-                10,
-            )
-
         # Assume no workers (management) skill for generic calculation
         workers_lvl = 0
-        fixed_sp = _CUMUL_COST[comp_lvl] + _CUMUL_COST[workers_lvl]
+        fixed_sp = _CUMUL_COST[workers_lvl]
         free_sp = max(0, total_sp - fixed_sp)
 
         # Use the provided AE level and best production bonus for every company slot
-        ae_base_daily = _engine_cycle_daily(ae_level)
-        ae_daily_with_bonus = round(ae_base_daily * (1 + prod_bonus_pct / 100))
-        engine_daily_total = n_companies * ae_daily_with_bonus
+        prod_mult = 1.0 + prod_bonus_pct / 100
+        ae_daily_with_bonus = round(_engine_cycle_daily(ae_level) * prod_mult)
 
-        best_build = _optimize_eco_skills(free_sp, engine_daily_total)
+        best_build = _optimize_eco_skills(free_sp, [ae_daily_with_bonus] * n_companies, prod_mult)
 
         color = self._embed_colour()
         embed = discord.Embed(
@@ -643,20 +590,17 @@ class EcoBuildCog(CommandCogBase, name="ecobuild"):
         if best_build is None:
             embed.description = (embed.description or "") + "\n\n_Niet genoeg SP voor een zinvolle verdeling._"
         else:
-            b_ent, b_en, b_prod, b_daily = best_build
-            b_ent_v = _SKILL_VALUES["entrepreneurship"][b_ent]
+            b_comp, b_en, b_prod, b_active, b_engine, b_daily = best_build
             b_en_v  = _SKILL_VALUES["energy"][b_en]
             b_prod_v = _SKILL_VALUES["production"][b_prod]
-            b_ent_pp = _daily_works_float(b_ent_v) * b_prod_v
-            b_en_pp  = _daily_works_float(b_en_v) * b_prod_v
+            b_en_pp  = _manual_pp(b_en_v, b_prod_v, prod_mult)
             opt_rows: list[tuple[str, str, str]] = [
-                (f"Entrepreneurship ({b_ent_v})", str(b_ent), f"{b_ent_pp:.0f}"),
                 (f"Energy ({b_en_v})",            str(b_en),  f"{b_en_pp:.0f}"),
                 (f"Production ({b_prod_v})",      str(b_prod), "\u2014"),
-                (f"Bedrijven ({n_companies})",    str(comp_lvl), f"{engine_daily_total:.0f}"),
+                (f"Bedrijven ({b_active})",       str(b_comp), f"{b_engine:.0f}"),
                 ("Medewerkers",                   str(workers_lvl), "\u2014"),
             ]
-            sp_used = _CUMUL_COST[b_ent] + _CUMUL_COST[b_en] + _CUMUL_COST[b_prod] + fixed_sp
+            sp_used = _CUMUL_COST[b_comp] + _CUMUL_COST[b_en] + _CUMUL_COST[b_prod] + fixed_sp
             sp_info = f"SP gebruikt: {sp_used}/{total_sp}"
             embed.add_field(
                 name="\u2699\ufe0f Optimale verdeling",
@@ -752,10 +696,9 @@ class EcoBuildCog(CommandCogBase, name="ecobuild"):
         leveling: dict = profile.get("leveling") or {}
 
         # ── Extract current eco skills ────────────────────────────────────
-        ent_lvl, ent_val = _extract_skill(profile, "entrepreneurship")
         energy_lvl, energy_val = _extract_skill(profile, "energy")
         prod_lvl, prod_val = _extract_skill(profile, "production")
-        comp_lvl, _ = _extract_skill(profile, "companies")
+        comp_lvl, comp_val = _extract_skill(profile, "companies")
 
         player_level: int = leveling.get("level", 0) or 0
 
@@ -790,15 +733,14 @@ class EcoBuildCog(CommandCogBase, name="ecobuild"):
         # ── Cap active companies to current companies skill level ──────────
         # The companies skill value determines how many companies a player can run.
         # Companies above the cap are disabled by the game (lowest AE output first).
-        comp_val = _SKILL_VALUES["companies"][comp_lvl]
         n_active = min(comp_val, len(companies))
         engine_info_by_daily = sorted(engine_info, key=lambda x: -x[3])
         engine_daily_total = sum(x[3] for x in engine_info_by_daily[:n_active])
 
-        # ── Best production bonus (applied to entrepreneurship manually worked companies) ──
-        # A player working their own company benefits from that company's production bonus.
-        # We use the highest bonus across all owned companies (player picks the best one to work).
-        best_ent_prod_mult = 1.0 + max(ae_bonuses.values(), default=0.0) / 100.0
+        # ── Best production bonus (applied to manual work) ────────────────
+        # Working your own company benefits from that company's production bonus;
+        # we use the highest one (the player picks the best company to work).
+        prod_mult = 1.0 + max(ae_bonuses.values(), default=0.0) / 100.0
 
         # ── SP budget: total minus SP locked in companies + workers ──────────
         # The "employees/workers" skill is stored as "management" in the API.
@@ -814,8 +756,8 @@ class EcoBuildCog(CommandCogBase, name="ecobuild"):
         fixed_sp = _CUMUL_COST[comp_lvl] + _CUMUL_COST[workers_lvl]
         free_sp = max(0, total_sp - fixed_sp)
 
-        # SP currently invested in the three self-work skills
-        cur_eco_sp = _CUMUL_COST[ent_lvl] + _CUMUL_COST[energy_lvl] + _CUMUL_COST[prod_lvl]
+        # SP currently invested in the two work skills
+        cur_eco_sp = _CUMUL_COST[energy_lvl] + _CUMUL_COST[prod_lvl]
         # SP not in eco skills — may be unspent, in war skills, or a mix
         extra_sp = free_sp - cur_eco_sp
         avail_sp = int(leveling.get("availableSkillPoints", 0) or 0)
@@ -824,26 +766,17 @@ class EcoBuildCog(CommandCogBase, name="ecobuild"):
         unspent_sp = max(0, min(extra_sp, avail_sp))
 
         # ── Current daily production ──────────────────────────────────────
-        cur_ent_pp = _daily_works_float(ent_val) * prod_val * best_ent_prod_mult
-        cur_en_pp = _daily_works_float(energy_val) * prod_val
-        current_total = cur_ent_pp + cur_en_pp + engine_daily_total
+        cur_en_pp = _manual_pp(energy_val, prod_val, prod_mult)
+        current_total = cur_en_pp + engine_daily_total
 
-        # ── Run optimizer for optimal build using all owned companies ──────
-        # Advise using all owned companies (active + inactive); find the minimum
-        # companies skill level needed to accommodate all of them.
-        opt_n_companies = len(companies)
-        if opt_n_companies > 0:
-            opt_comp_lvl = next(
-                (lvl for lvl in range(11) if _SKILL_VALUES["companies"][lvl] >= opt_n_companies),
-                10,
-            )
-        else:
-            opt_comp_lvl = comp_lvl
-        opt_fixed_sp = _CUMUL_COST[opt_comp_lvl] + _CUMUL_COST[workers_lvl]
-        opt_free_sp = max(0, total_sp - opt_fixed_sp)
-        # Sum AE output of all owned companies (sorted best-first)
-        opt_engine_daily = sum(x[3] for x in engine_info_by_daily)
-        best_build = _optimize_eco_skills(opt_free_sp, opt_engine_daily, best_ent_prod_mult)
+        # ── Run optimizer over all owned companies ────────────────────────
+        bonuses = {name: _skill_bonus(profile, name) for name in _SKILL_VALUES}
+        best_build = _optimize_eco_skills(
+            max(0, total_sp - _CUMUL_COST[workers_lvl]),
+            [x[3] for x in engine_info],
+            prod_mult,
+            bonuses,
+        )
 
         # ── Build embed ───────────────────────────────────────────────────
         color = self._embed_colour()
@@ -857,7 +790,6 @@ class EcoBuildCog(CommandCogBase, name="ecobuild"):
 
         # ── Huidige eco skills ───────────────────────────────────────────
         cur_rows: list[tuple[str, str, str]] = [
-            (f"Entrepreneurship ({ent_val})", str(ent_lvl), f"{cur_ent_pp:.0f}"),
             (f"Energy ({energy_val})",        str(energy_lvl), f"{cur_en_pp:.0f}"),
             (f"Production ({prod_val})",      str(prod_lvl), "\u2014"),
             (f"Bedrijven ({n_active})",       str(comp_lvl), f"{engine_daily_total:.0f}"),
@@ -876,35 +808,38 @@ class EcoBuildCog(CommandCogBase, name="ecobuild"):
 
         # ── Optimal build ──────────────────────────────────────────────
         if best_build is not None:
-            b_ent, b_en, b_prod, b_daily = best_build
-            b_ent_v = _SKILL_VALUES["entrepreneurship"][b_ent]
-            b_en_v  = _SKILL_VALUES["energy"][b_en]
-            b_prod_v = _SKILL_VALUES["production"][b_prod]
-            b_ent_pp = _daily_works_float(b_ent_v) * b_prod_v * best_ent_prod_mult
-            b_en_pp  = _daily_works_float(b_en_v) * b_prod_v
+            b_comp, b_en, b_prod, b_active, b_engine, b_daily = best_build
+            b_en_v  = _skill_value("energy", b_en, bonuses["energy"])
+            b_prod_v = _skill_value("production", b_prod, bonuses["production"])
+            b_en_pp  = _manual_pp(b_en_v, b_prod_v, prod_mult)
             improvement = b_daily - current_total
             improvement_str = (
-                f"+{improvement:.0f} PP/dag vs huidig" if improvement > 0 else "al optimaal!"
+                f"+{improvement:.0f} PP/dag vs huidig" if improvement >= 0.5 else "al optimaal!"
             )
             opt_rows: list[tuple[str, str, str]] = [
-                (f"Entrepreneurship ({b_ent_v})", str(b_ent), f"{b_ent_pp:.0f}"),
                 (f"Energy ({b_en_v})",            str(b_en),  f"{b_en_pp:.0f}"),
                 (f"Production ({b_prod_v})",      str(b_prod), "\u2014"),
-                (f"Bedrijven ({opt_n_companies})", str(opt_comp_lvl), f"{opt_engine_daily:.0f}"),
+                (f"Bedrijven ({b_active})",       str(b_comp), f"{b_engine:.0f}"),
                 ("Medewerkers",                   str(workers_lvl), "\u2014"),
             ]
+            value = _skill_table(opt_rows, b_daily)
+            if b_active < len(companies):
+                value += (
+                    f"\nℹ️ {len(companies) - b_active} bedrijf/bedrijven blijven uit: "
+                    "die SP leveren in Energy/Production meer op."
+                )
             embed.add_field(
                 name=f"\u2699\ufe0f Optimale verdeling  [{improvement_str}]",
-                value=_skill_table(opt_rows, b_daily)[:1024],
+                value=value[:1024],
                 inline=False,
             )
 
-        if opt_n_companies < 12:
+        # Only suggest more companies when the optimum already runs all of them.
+        if len(companies) < 12 and (best_build is None or best_build[3] >= len(companies)):
             embed.add_field(
                 name="\U0001f4c8 Tip: bouw meer bedrijven!",
                 value=(
-                    "Het kopen van extra bedrijven is veruit de meest winstgevende investering. "
-                    "Bedrijven leveren elke dag passieve PP op, hoe meer bedrijven hoe beter."
+                    "Een extra bedrijf met automatische motor levert elke dag passieve PP op."
                 ),
                 inline=False,
             )

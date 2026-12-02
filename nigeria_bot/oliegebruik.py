@@ -14,26 +14,25 @@ Two region-scoped upgrade types share the maintenance formula: ``bunker``
 per-level scale/minimum tables. A third candidate, ``headquarters``, turned
 out to be scoped to a military unit rather than a region, so it's excluded.
 
-Formula: ``cost = max(0, max(round(scale * development), minimum) - minimum)``
-— the in-game tooltip states this plainly per level ("4% of country
-development, minus 1 oil" for level 1), and it was confirmed against
-Nigeria's real numbers (currentDevelopment 94.66 → round(0.04 × 94.66) = 4 →
-minus 1 = 3, matching the in-game figure exactly). ``minimum`` does double
-duty: it floors the raw scaled cost, then is subtracted back off — so a
-country too small to reach the minimum via scaling pays *zero* oil, not the
-minimum. An earlier version of this file (and the main bot's) dropped that
-subtraction on the theory that ``gameConfig`` had no separate field to
-justify it; that reasoning was wrong (the field is reused, not absent), and
-the fix was a regression, caught only because the reported total (4) didn't
-match the real in-game one (3).
+Formula (matches the game's own frontend, found in the live JS bundle and
+confirmed against Nigeria's in-game level-4 bunker tooltip: "Rate 32% of
+country development, Minimum 10, Hourly maintenance 464"):
+
+    cost = max(minimumMaintenanceCost, floor(maintenanceCostCountryDevScale * averageDevelopment))
+
+``averageDevelopment`` comes from ``country.getCountryById`` (1452.68 →
+0.32 × 1452.68 = 464.86 → 464). Earlier versions used ``currentDevelopment``
+and subtracted the minimum back off, which matched the old in-game tooltip
+("4% of country development, minus 1 oil") but not the current one — the
+game changed the rule, so this is a rewrite, not a tweak: the minimum is now
+a plain floor, nothing is subtracted, the result is floored rather than
+rounded, and the development figure is the average, not the current one.
 
 Formula and constants (``_OIL_UPGRADE_LEVELS``, ``_oil_cost_per_hour``) are
 duplicated from the main bot's oliegebruik.py rather than imported — the two
 bots are separately deployed containers with no existing shared-code path
-between ``nigeria_bot/`` and ``cogs/``, and the formula is five lines. Keep
-both copies in sync if the game ever rebalances these costs; the main bot's
-module docstring has the fuller derivation, including why
-``currentDevelopment`` was picked over ``averageDevelopment``/``coreDevelopment``.
+between ``nigeria_bot/`` and ``cogs/``, and the formula is one line. Keep
+both copies in sync if the game ever rebalances these costs.
 
 Uses the same lightweight ``aiohttp`` + ``WARERA_API_BASE``/``WARERA_API_KEY``
 pattern already established in ``nigeria_bot/cog.py``, rather than the shared
@@ -46,6 +45,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 
 import aiohttp
@@ -82,15 +82,13 @@ _OIL_UPGRADE_TYPES: dict[str, tuple[str, str]] = {
 def _oil_cost_per_hour(level: int, development: float) -> float:
     """Return the hourly oil cost for a single active structure of the given level.
 
-    ``minimum`` is used twice: first as a floor on the raw scaled cost, then
-    subtracted back off. See the module docstring for why — verified against
-    the in-game tooltip and real numbers, not just the game config's shape.
+    ``development`` is the country's ``averageDevelopment``; see the module
+    docstring for the formula's source.
     """
     if level not in _OIL_UPGRADE_LEVELS:
         return 0.0
     scale, minimum = _OIL_UPGRADE_LEVELS[level]
-    raw = max(minimum, round(scale * development))
-    return float(max(0, raw - minimum))
+    return float(max(minimum, math.floor(scale * development)))
 
 
 def _unwrap(resp: object) -> dict | list | None:
@@ -158,10 +156,10 @@ class OliegebruikCog(commands.Cog, name="oliegebruik"):
                     colour=discord.Colour.red(),
                 )
 
-            development = float(country_data.get("currentDevelopment") or 0)
+            development = float(country_data.get("averageDevelopment") or 0)
             if development <= 0:
                 logger.error(
-                    "oliegebruik: currentDevelopment missing/zero in country payload "
+                    "oliegebruik: averageDevelopment missing/zero in country payload "
                     "(keys=%s)",
                     sorted(country_data.keys()),
                 )
