@@ -24,6 +24,7 @@ from discord.ext import commands
 
 from cogs.commands._base import country_autocomplete
 from services.country_utils import _COUNTRY_ALIASES
+from services.embassy_categories import category_ids, pick_category
 from utils.checks import has_privileged_role
 
 logger = logging.getLogger("discord_bot")
@@ -1441,20 +1442,16 @@ class Welcome(commands.Cog, name="welcome"):
 
         lock_key = f"{guild.id}:{country.lower()}"
         async with self._embassy_locks.setdefault(lock_key, asyncio.Lock()):
-            embassy_channel = self._find_existing_embassy_channel(guild, country)
+            embassy_channel = await self._find_existing_embassy_channel(guild, country)
             if not embassy_channel:
                 channel_name = next(
                     name
                     for name in self._embassy_channel_candidates(country)
                     if name.endswith("-embassy")
                 )
-                category = None
-                embassy_categories = self._resolve_embassy_categories(guild)
-                if embassy_categories:
-                    target_index = self._embassy_category_bucket_index(country)
-                    category = embassy_categories[
-                        min(target_index, len(embassy_categories) - 1)
-                    ]
+                category = pick_category(
+                    await self._resolve_embassy_categories(guild), country
+                )
                 if category is None:
                     verification_cat_id = self.config.get("channels", {}).get("verification")
                     if verification_cat_id:
@@ -1942,68 +1939,18 @@ class Welcome(commands.Cog, name="welcome"):
         )
         await interaction.followup.send("Request denied.", ephemeral=True)
 
-    def _resolve_embassy_categories(
+    async def _resolve_embassy_categories(
         self, guild: discord.Guild
     ) -> list[discord.CategoryChannel]:
-        """Resolve configured embassy categories in priority order."""
-        channels_cfg = self.bot.config.get("channels", {}) if self.bot.config else {}
-
-        raw_ids: list[int] = []
-
-        # Prefer explicit ordered list when available.
-        explicit_list = channels_cfg.get("embassy_categories")
-        if isinstance(explicit_list, list) and explicit_list:
-            raw_ids.extend(explicit_list)
-        else:
-            # Backward-compatible single key.
-            primary = channels_cfg.get("embassy_category")
-            if primary:
-                raw_ids.append(primary)
-
-            # Support numbered keys such as embassy_category_2, embassy_category_3, etc.
-            numbered: list[tuple[int, int]] = []
-            for key, value in channels_cfg.items():
-                if not key.startswith("embassy_category_"):
-                    continue
-                suffix = key.removeprefix("embassy_category_")
-                try:
-                    order = int(suffix)
-                    category_id = int(value)
-                except (TypeError, ValueError):
-                    continue
-                numbered.append((order, category_id))
-            numbered.sort(key=lambda item: item[0])
-            raw_ids.extend(category_id for _order, category_id in numbered)
-
-        categories: list[discord.CategoryChannel] = []
-        seen: set[int] = set()
-        for raw_id in raw_ids:
-            try:
-                category_id = int(raw_id)
-            except (TypeError, ValueError):
-                continue
-            if category_id in seen or category_id <= 0:
-                continue
-            seen.add(category_id)
-
-            category = guild.get_channel(category_id)
-            if isinstance(category, discord.CategoryChannel):
-                categories.append(category)
-
-        return categories
-
-    @staticmethod
-    def _embassy_category_bucket_index(country: str) -> int:
-        """Map country to one of three buckets: A-I, J-R, S-Z."""
-        match = re.search(r"[a-z]", country.lower())
-        if not match:
-            return 2
-        first = match.group(0)
-        if first <= "i":
-            return 0
-        if first <= "r":
-            return 1
-        return 2
+        """Resolve the embassy categories in alphabetical-bucket order."""
+        ids = await category_ids(
+            await self._get_approval_db(), self.bot.config, guild.id
+        )
+        return [
+            category
+            for category_id in ids
+            if isinstance(category := guild.get_channel(category_id), discord.CategoryChannel)
+        ]
 
     # WarEra user/company/etc IDs are MongoDB ObjectIds: 24 lowercase hex
     # characters. Some profile URLs instead carry the player's username
@@ -2053,14 +2000,14 @@ class Welcome(commands.Cog, name="welcome"):
         slug = re.sub(r"-+", "-", slug).strip("-")
         return {f"{slug}-embassy", f"{slug}-ambassade"}
 
-    def _find_existing_embassy_channel(
+    async def _find_existing_embassy_channel(
         self, guild: discord.Guild, country: str
     ) -> discord.TextChannel | None:
         """Find an existing embassy channel across configured embassy categories."""
         candidate_names = self._embassy_channel_candidates(country)
 
         # First search configured embassy categories in priority order.
-        for category in self._resolve_embassy_categories(guild):
+        for category in await self._resolve_embassy_categories(guild):
             for text_channel in category.text_channels:
                 if text_channel.name in candidate_names:
                     return text_channel
@@ -3002,7 +2949,7 @@ class Welcome(commands.Cog, name="welcome"):
                 self.bot.logger.debug(
                     f"Checking for existing embassy channel for country: {country}"
                 )
-                embassy_channel = self._find_existing_embassy_channel(
+                embassy_channel = await self._find_existing_embassy_channel(
                     interaction.guild, country
                 )
 
@@ -3016,17 +2963,12 @@ class Welcome(commands.Cog, name="welcome"):
                         for name in self._embassy_channel_candidates(country)
                         if name.endswith("-embassy")
                     )
-                    # Route by country alphabet bucket using configured order:
-                    # A-I => index 0, J-R => index 1, S-Z => index 2.
-                    category = None
-                    embassy_categories = self._resolve_embassy_categories(
-                        interaction.guild
+                    # Route by country alphabet bucket, falling back to the
+                    # roomiest embassy category when that one is full.
+                    category = pick_category(
+                        await self._resolve_embassy_categories(interaction.guild),
+                        country,
                     )
-                    if embassy_categories:
-                        target_index = self._embassy_category_bucket_index(country)
-                        category = embassy_categories[
-                            min(target_index, len(embassy_categories) - 1)
-                        ]
 
                     if category is None:
                         # Fallback to verification category for older configs.
