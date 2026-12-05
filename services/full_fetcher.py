@@ -80,7 +80,13 @@ from services.db.company_tax import (
     TAX_RETENTION_DAYS,
     WORKER_MAP_RETENTION_DAYS,
 )
-from services.game_time import game_day, game_week_start
+from services.game_time import (
+    game_day,
+    game_week_start,
+    in_week_rollover,
+    is_day_opening,
+)
+from services.weekly_ranking import fetch_weekly_damage_ranking
 
 logger = logging.getLogger("full_fetcher")
 logging.basicConfig(
@@ -629,47 +635,10 @@ def _entry_damage(entry: dict) -> float:
     return 0.0
 
 
-# ranking.getRankingPage caps ``limit`` at 50; the ranking is sorted best-first,
-# so paging stops at the first player with no damage this week.
-_RANKING_PAGE_SIZE = 50
-_RANKING_MAX_PAGES = 400  # 20k players; safety net against a looping cursor
-
-
-async def _fetch_weekly_damage_entries(client: APIClient) -> tuple[list[dict], bool]:
-    """Page through ``weeklyUserDamages`` until damage hits zero.
-
-    Since the 2026-11 update ``ranking.getRanking`` only returns the top 100,
-    so every player below that (most MU members) silently vanished from the
-    weekly numbers.  ``ranking.getRankingPage`` walks the whole list.
-
-    Returns ``(entries, complete)``; *complete* is False if paging was cut
-    short by the page cap, in which case absent players must not be zeroed.
-    """
-    entries: list[dict] = []
-    cursor: str | None = None
-    complete = False
-    for _ in range(_RANKING_MAX_PAGES):
-        params: dict = {"rankingType": "weeklyUserDamages", "limit": _RANKING_PAGE_SIZE}
-        if cursor:
-            params["cursor"] = cursor
-        resp = await client.get(
-            "/ranking.getRankingPage", params={"input": json.dumps(params)}
-        )
-        data = _unwrap_trpc(resp)
-        page = _ranking_entries(resp)
-        entries.extend(page)
-        cursor = data.get("nextCursor") if isinstance(data, dict) else None
-        if not page or not cursor or _entry_damage(page[-1]) <= 0:
-            complete = True
-            break
-    return [e for e in entries if _entry_damage(e) > 0], complete
-
-
 async def fetch_weekly_damages(client: APIClient, db: Database) -> int:
     """Snapshot the global weekly-damage ranking for every player.
 
-    Pages through ``ranking.getRankingPage(weeklyUserDamages)`` (50 per call)
-    until the damage reaches zero.
+    Reads the complete ranking (see :mod:`services.weekly_ranking`).
     Each entry is tagged with the player's country/MU from ``citizen_levels``
     and handed to :meth:`Database.apply_weekly_damage_snapshot`, which writes
     the weekly history row and derives the game day's damage from the delta.
@@ -678,7 +647,28 @@ async def fetch_weekly_damages(client: APIClient, db: Database) -> int:
     await db.mark_started(dataset, source="full_fetcher")
     started = time.monotonic()
     try:
-        entries, complete = await _fetch_weekly_damage_entries(client)
+        entries, complete, ranked_at = await fetch_weekly_damage_ranking(client)
+        now = datetime.now(timezone.utc)
+        read_at = ranked_at or now
+
+        # Right after the Monday reset the counter already belongs to the new
+        # week while the labels still say the old one: writing it would wipe
+        # out the finished week's totals.
+        if in_week_rollover(read_at) or in_week_rollover(now):
+            await db.set_poll_state("weekly_damage_fetcher_last_run", now.isoformat())
+            await db.mark_finished(
+                dataset, status="ok",
+                duration_ms=int((time.monotonic() - started) * 1000),
+            )
+            # The ranking's contents are logged to learn what it holds at this
+            # moment (it has been seen still showing the finished week).
+            logger.info(
+                "weekly_damage: skipped around the Monday reset "
+                "(ranked_at=%s players=%d top=%.0f)",
+                ranked_at, len(entries),
+                max((_entry_damage(e) for e in entries), default=0.0),
+            )
+            return 0
         if not entries:
             raise RuntimeError("weeklyUserDamages returned no entries")
 
@@ -707,15 +697,15 @@ async def fetch_weekly_damages(client: APIClient, db: Database) -> int:
                 "weekly_damage": _entry_damage(e),
             })
 
-        now = datetime.now(timezone.utc)
         # Let the Discord bot's own weekly-damage task know this sweep owns
         # the data now, so it doesn't duplicate the work (or the API call).
         await db.set_poll_state("weekly_damage_fetcher_last_run", now.isoformat())
         counts = await db.apply_weekly_damage_snapshot(
             payload,
-            game_date=game_day(now),
-            week_start=game_week_start(now),
+            game_date=game_day(read_at),
+            week_start=game_week_start(read_at),
             updated_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            opens_day=is_day_opening(read_at),
         )
 
         if complete:
@@ -733,7 +723,7 @@ async def fetch_weekly_damages(client: APIClient, db: Database) -> int:
         await db.mark_finished(dataset, status="ok", duration_ms=duration_ms)
         logger.info(
             "weekly_damage: %d players (day=%s week=%s, %d prior days closed) (%.1fs)",
-            counts["weekly"], game_day(now), game_week_start(now),
+            counts["weekly"], game_day(read_at), game_week_start(read_at),
             counts["closed"], duration_ms / 1000,
         )
         return counts["weekly"]

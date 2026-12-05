@@ -26,38 +26,19 @@ from discord.ext import tasks
 
 from cogs.tasks._base import TaskCogBase
 from cogs.tasks.war_guild_divisions import DIVISION_MUS
-from services.game_time import game_day, game_week_start
+from services.game_time import (
+    game_day,
+    game_week_start,
+    in_week_rollover,
+    is_day_opening,
+)
+from services.weekly_ranking import fetch_weekly_damage_ranking
 
 logger = logging.getLogger("discord_bot")
 
 # Wait this long after services are ready before the first run, so the citizen
 # refresh task has time to populate citizen_levels first.
 _STARTUP_DELAY_S = 180  # 3 minutes
-
-
-def _unwrap(resp: object) -> object:
-    """Strip tRPC result/data envelopes."""
-    if not isinstance(resp, dict):
-        return resp
-    for key in ("result", "data"):
-        v = resp.get(key)
-        if isinstance(v, dict):
-            inner = v.get("data", v)
-            return inner
-    return resp
-
-
-def _extract_ranking_entries(resp: object) -> list[dict]:
-    """Return a flat list of ranking entries from a ranking.getRanking response."""
-    data = _unwrap(resp)
-    if isinstance(data, list):
-        return [e for e in data if isinstance(e, dict)]
-    if isinstance(data, dict):
-        for key in ("items", "ranking", "rankings", "data", "results"):
-            v = data.get(key)
-            if isinstance(v, list):
-                return [e for e in v if isinstance(e, dict)]
-    return []
 
 
 def _entry_user_id(entry: dict) -> Optional[str]:
@@ -160,16 +141,17 @@ class DamageTasks(TaskCogBase, name="damage_tasks"):
         )
         await asyncio.sleep(_STARTUP_DELAY_S)
 
-    async def run_damage_refresh_once(self) -> tuple[int, int]:
+    async def run_damage_refresh_once(self) -> Optional[tuple[int, int]]:
         """Public entry point for manual triggers (e.g. /peil weekschade).
 
-        Returns (updated, zeroed) counts.
+        Returns (updated, zeroed) counts, or None if nothing was written
+        because the weekly counter has just reset.
         """
         return await self._run_damage_refresh()
 
     # ------------------------------------------------------------------ #
 
-    async def _run_damage_refresh(self) -> tuple[int, int]:
+    async def _run_damage_refresh(self) -> Optional[tuple[int, int]]:
         nl_country_id = self.config.get("nl_country_id")
         if not nl_country_id:
             logger.warning("weekly_damage_refresh: nl_country_id not configured")
@@ -179,15 +161,19 @@ class DamageTasks(TaskCogBase, name="damage_tasks"):
 
         # ── 1. Fetch global weekly damage ranking ─────────────────────
         try:
-            resp = await self._client.post(
-                "/ranking.getRanking",
-                json={"rankingType": "weeklyUserDamages"},
+            entries, complete, ranked_at = await fetch_weekly_damage_ranking(
+                self._client
             )
         except Exception as exc:
             logger.warning("weekly_damage_refresh: API request failed: %s", exc)
             return 0, 0
 
-        entries = _extract_ranking_entries(resp)
+        snap_now = datetime.now(timezone.utc)
+        read_at = ranked_at or snap_now
+        if in_week_rollover(read_at) or in_week_rollover(snap_now):
+            logger.info("weekly_damage_refresh: skipped, weekly counter has just reset")
+            return None
+
         logger.info(
             "weekly_damage_refresh: got %d global ranking entries", len(entries)
         )
@@ -240,17 +226,17 @@ class DamageTasks(TaskCogBase, name="damage_tasks"):
                     "weekly_damage": _entry_damage(entry),
                 })
 
-            snap_now = datetime.now(timezone.utc)
             snap_counts = await self._db.apply_weekly_damage_snapshot(
                 snapshot_payload,
-                game_date=game_day(snap_now),
-                week_start=game_week_start(snap_now),
+                game_date=game_day(read_at),
+                week_start=game_week_start(read_at),
                 updated_at=snap_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                opens_day=is_day_opening(read_at),
             )
             logger.info(
                 "weekly_damage_refresh: daily/weekly snapshot — %d players (day=%s, %d prior days closed)",
                 snap_counts.get("weekly", 0),
-                game_day(snap_now),
+                game_day(read_at),
                 snap_counts.get("closed", 0),
             )
         except Exception:
@@ -290,6 +276,8 @@ class DamageTasks(TaskCogBase, name="damage_tasks"):
             elif citizen_name and citizen_name.lower() in ranking_by_name:
                 dmg = ranking_by_name[citizen_name.lower()]
                 resolved_name = citizen_name
+            elif not complete:
+                continue    # unknown, not zero
             else:
                 await self._db.upsert_weekly_damage(
                     user_id=user_id,

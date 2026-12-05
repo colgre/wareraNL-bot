@@ -1146,6 +1146,35 @@ class CitizensMixin:
         async with self._conn.execute(sql, (country_id, country_id, user_id)) as cur:
             row = await cur.fetchone()
         return int(row[0]) if row else None
+    # ── All-time damage ──────────────────────────────────────────────────
+
+    async def bulk_upsert_total_damage(
+        self, rows: list[tuple[str, float]], updated_at: str
+    ) -> None:
+        """Upsert ``(user_id, total_damage)`` rows."""
+        if not rows:
+            return
+        await self._conn.executemany(
+            "INSERT INTO citizen_total_damage (user_id, total_damage, updated_at) "
+            "VALUES (?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET "
+            "  total_damage = excluded.total_damage, updated_at = excluded.updated_at",
+            [(uid, dmg, updated_at) for uid, dmg in rows],
+        )
+        await self._conn.commit()
+
+    async def get_total_damages_for_users(self, user_ids: list[str]) -> dict[str, float]:
+        """Return {user_id: all-time damage}; unknown users are omitted."""
+        if not user_ids:
+            return {}
+        placeholders = ",".join("?" for _ in user_ids)
+        async with self._conn.execute(
+            "SELECT user_id, total_damage FROM citizen_total_damage "
+            f"WHERE user_id IN ({placeholders})",
+            user_ids,
+        ) as cur:
+            return {str(r[0]): float(r[1]) async for r in cur}
+
     async def get_weekly_damages_for_users(
         self, user_ids: list[str]
     ) -> dict[str, tuple[str | None, float]]:
