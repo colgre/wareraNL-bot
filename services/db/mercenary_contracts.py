@@ -168,6 +168,39 @@ class MercenaryContractsMixin:
         )
         await self._conn.commit()
 
+    async def get_contracts_awaiting_members(
+        self, completed_since_iso: str
+    ) -> list[tuple[str, str, str]]:
+        """(auction_id, battle_id, side) of recently completed contracts whose
+        member baselines are still there, i.e. not yet turned into member rows."""
+        async with self._conn.execute(
+            """
+            SELECT auction_id, battle_id, for_country_side
+              FROM mercenary_contracts
+             WHERE completed_at >= ?
+               AND auction_id IN (SELECT auction_id FROM mercenary_contract_member_baselines)
+            """,
+            (completed_since_iso,),
+        ) as cur:
+            return [(row[0], row[1], row[2]) async for row in cur]
+
+    async def delete_expired_member_baselines(self, completed_before_iso: str) -> int:
+        """Drop the baselines of contracts completed too long ago to still read
+        their members' damage. Returns the number of contracts."""
+        async with self._conn.execute(
+            """
+            SELECT DISTINCT b.auction_id
+              FROM mercenary_contract_member_baselines b
+              JOIN mercenary_contracts mc ON mc.auction_id = b.auction_id
+             WHERE mc.completed_at < ?
+            """,
+            (completed_before_iso,),
+        ) as cur:
+            expired = [row[0] async for row in cur]
+        for auction_id in expired:
+            await self.delete_contract_member_baselines(auction_id)
+        return len(expired)
+
     async def insert_contract_members(
         self, auction_id: str, rows: list[tuple[str, float, Optional[float]]], now_iso: str
     ) -> None:

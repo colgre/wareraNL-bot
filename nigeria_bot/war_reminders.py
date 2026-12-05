@@ -7,10 +7,11 @@ hourly-swept cache would misrepresent):
 1. **Bunker-off reminder.** Nigeria's active defensive battles are polled via
    ``battle.getActiveBattlesByCountry``. When a tracked defensive battle
    disappears from that list (it ended), the battle's defender region is
-   queued for a bunker check one hour later. If the bunker in that region is
-   still ``active`` at that point, a reminder to turn it off (it has no
-   further use once the battle is over, and costs oil every hour it stays on)
-   is posted to ``_BUNKER_CHANNEL_ID``.
+   queued for a bunker check one hour later. If Nigeria won that defense
+   (``wonBy == "defender"``; after a loss the bunker is the enemy's) and the
+   bunker in that region is still ``active``, a reminder to turn it off (it has
+   no further use once the battle is over, and costs oil every hour it stays
+   on) is posted to ``_BUNKER_CHANNEL_ID``.
 
 2. **Military-base warning.** Nigeria's wars are tracked by ``war`` id
    (discovered once via any of Nigeria's battles — active or not — and then
@@ -73,6 +74,9 @@ _PING_ROLE_IDS: tuple[int, ...] = (
 )
 
 _BUNKER_CHECK_DELAY = timedelta(hours=1)
+# A due check that keeps failing on API errors is retried each poll until it is
+# this far overdue, then dropped.
+_BUNKER_CHECK_GIVE_UP = timedelta(hours=6)
 # A base takes 12h to activate — warn 2h earlier than that so there's actually
 # time to act before the window would otherwise close exactly as it finishes
 # building. The "notified_12h" column/flag name below predates this bump; it
@@ -277,27 +281,33 @@ class WarRemindersCog(commands.Cog, name="war_reminders"):
         }
 
     async def _process_due_bunker_checks(self) -> None:
-        now_iso = datetime.now(timezone.utc).isoformat()
-        due: list[tuple[str, str, str]] = []
+        now = datetime.now(timezone.utc)
+        due: list[tuple[str, str, str, str]] = []
         async with self._db.execute(
-            "SELECT battle_id, region_id, region_name FROM war_bunker_checks WHERE check_at <= ?",
-            (now_iso,),
+            "SELECT battle_id, region_id, region_name, check_at FROM war_bunker_checks "
+            "WHERE check_at <= ?",
+            (now.isoformat(),),
         ) as cur:
             async for row in cur:
-                due.append((row[0], row[1], row[2] or row[1]))
+                due.append((row[0], row[1], row[2] or row[1], row[3]))
         if not due:
             return
 
         async with aiohttp.ClientSession() as sess:
-            for battle_id, region_id, region_name in due:
+            for battle_id, region_id, region_name, check_at in due:
                 try:
-                    still_active = await self._bunker_still_active(sess, region_id)
+                    remind = await self._defense_won(
+                        sess, battle_id
+                    ) and await self._bunker_still_active(sess, region_id)
                 except Exception as exc:
                     logger.warning(
-                        "war_reminders: bunker status check failed for %s: %s", region_name, exc
+                        "war_reminders: bunker check failed for %s: %s", region_name, exc
                     )
-                    still_active = False
-                if still_active:
+                    due_at = _parse_ts(check_at)
+                    if due_at and now - due_at < _BUNKER_CHECK_GIVE_UP:
+                        continue  # keep the row, retry on the next poll
+                    remind = False
+                if remind:
                     try:
                         await self._send_bunker_reminder(region_name, battle_id)
                     except Exception:
@@ -308,6 +318,11 @@ class WarRemindersCog(commands.Cog, name="war_reminders"):
                     "DELETE FROM war_bunker_checks WHERE battle_id = ?", (battle_id,)
                 )
         await self._db.commit()
+
+    async def _defense_won(self, sess: aiohttp.ClientSession, battle_id: str) -> bool:
+        """True if the defender (Nigeria) won; a lost bunker belongs to the enemy."""
+        battle = await _get(sess, "battle.getById", {"battleId": battle_id})
+        return isinstance(battle, dict) and battle.get("wonBy") == "defender"
 
     async def _bunker_still_active(self, sess: aiohttp.ClientSession, region_id: str) -> bool:
         try:

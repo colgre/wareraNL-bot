@@ -324,7 +324,14 @@ class PeilCog(CommandCogBase, name="peil"):
             return
         status_msg = await ctx.send("🔄 Wekelijkse schade ophalen…", ephemeral=True)
         try:
-            updated, zeroed = await damage_cog.run_damage_refresh_once()
+            result = await damage_cog.run_damage_refresh_once()
+            if result is None:
+                await status_msg.edit(
+                    content="⏸️ Niet ververst: op maandag tussen 00:00 en 02:00 UTC is de "
+                    "weekteller al gereset en zou vorige week worden overschreven."
+                )
+                return
+            updated, zeroed = result
             await status_msg.edit(
                 content=f"✅ Weekschade verversing klaar — {updated} met schade, {zeroed} op nul."
             )

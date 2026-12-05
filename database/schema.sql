@@ -1000,6 +1000,15 @@ CREATE TABLE IF NOT EXISTS citizen_combat_state (
 );
 CREATE INDEX IF NOT EXISTS idx_citizen_combat_state_country ON citizen_combat_state(country_id);
 
+-- All-time damage per citizen, taken from the same profile response the citizen
+-- refresh already downloads. The userDamages ranking only returns the top 100
+-- per call, so reading it from there would cost hundreds of calls.
+CREATE TABLE IF NOT EXISTS citizen_total_damage (
+    user_id      TEXT PRIMARY KEY,
+    total_damage REAL NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+
 -- ── Extension (WarEra Ops) auth sessions ───────────────────────────────────────
 -- One row per logged-in browser install. Backs the extension's whitelist-gated
 -- Discord-OAuth login (see rijksoverheid_web/app/routers/extension_auth.py).

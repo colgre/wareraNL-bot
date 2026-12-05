@@ -4,10 +4,11 @@ The game does not use plain UTC calendar days/weeks for damage accounting:
 
 * A **game day** runs from 02:00 UTC to 02:00 UTC.  Damage done at 01:30 UTC
   on the 5th still belongs to the game day labelled ``2026-08-04``.
-* A **game week** starts Monday 02:00 UTC — that is when the API's
-  ``weeklyUserDamages`` counter resets to zero.  Note the week boundary is
-  also a day boundary, which is what makes the daily-damage deltas in
-  :mod:`services.db.damage_history` line up cleanly.
+* A **game week** is labelled from Monday 02:00 UTC, so that it starts on a
+  day boundary.  The API's ``weeklyUserDamages`` counter however already
+  resets Monday **00:00** UTC; readings from those two hours belong to neither
+  the old week (the counter restarted) nor yet the new one, and must be
+  skipped (:func:`in_week_rollover`), or they overwrite the finished week.
 
 Everything that buckets damage into days or weeks must go through these
 helpers so the Discord commands, the website and the fetcher all agree on
@@ -44,6 +45,20 @@ def game_week_start(dt: datetime | None = None) -> str:
     shifted = _shift(dt)
     monday = shifted.date() - timedelta(days=shifted.weekday())
     return monday.isoformat()
+
+
+def in_week_rollover(dt: datetime) -> bool:
+    """True between Monday 00:00 and 02:00 UTC (see the module docstring)."""
+    utc = _shift(dt) + timedelta(hours=GAME_DAY_START_HOUR)
+    return utc.weekday() == 0 and utc.hour < GAME_DAY_START_HOUR
+
+
+def is_day_opening(dt: datetime) -> bool:
+    """True for a reading taken in the first hour of a game day.
+
+    Only such a reading can serve as the previous day's closing value.
+    """
+    return _shift(dt).hour == 0
 
 
 def week_start_of_day(game_date: str) -> str:

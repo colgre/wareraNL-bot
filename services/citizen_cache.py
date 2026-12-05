@@ -56,6 +56,7 @@ class CitizenCache:
         recorded = 0
         pill_tracking_rows: list[tuple] = []
         combat_state_rows: list[tuple] = []
+        total_damage_rows: list[tuple[str, float]] = []
 
         # self._db._conn is ONE connection shared by every concurrent coroutine
         # in the bot process (every cog/task).  Do NOT wrap this loop in an
@@ -98,6 +99,10 @@ class CitizenCache:
                     is_banned=is_banned,
                 )
                 recorded += 1
+
+            total = self._extract_total_damage(obj)
+            if total is not None:
+                total_damage_rows.append((uid, total))
 
             # Collect pill tracking data (only store non-null buffEndAt to preserve debuff detection)
             if isinstance(obj, dict):
@@ -142,6 +147,10 @@ class CitizenCache:
                 await self._db.bulk_upsert_combat_state(combat_state_rows, updated_at)
             except Exception:
                 logger.warning("refresh_country: failed to persist combat state for %s", country_id)
+        try:
+            await self._db.bulk_upsert_total_damage(total_damage_rows, updated_at)
+        except Exception:
+            logger.warning("refresh_country: failed to persist total damage for %s", country_id)
         # Remove any citizens not seen in this refresh (they left the country)
         pruned = await self._db.prune_stale_citizens(country_id, updated_at)
         if pruned:
@@ -190,6 +199,7 @@ class CitizenCache:
         recorded = 0
         pill_tracking_rows: list[tuple] = []
         combat_state_rows: list[tuple] = []
+        total_damage_rows: list[tuple[str, float]] = []
 
         for uid, obj in zip(user_ids, results):
             if not isinstance(obj, dict):
@@ -215,6 +225,10 @@ class CitizenCache:
                     is_banned=self._extract_is_banned(obj),
                 )
                 recorded += 1
+
+            total = self._extract_total_damage(obj)
+            if total is not None:
+                total_damage_rows.append((uid, total))
 
             buffs = obj.get("buffs") or {}
             buff_end_at = buffs.get("buffEndAt")
@@ -244,6 +258,10 @@ class CitizenCache:
                 await self._db.bulk_upsert_combat_state(combat_state_rows, updated_at)
             except Exception:
                 logger.warning("refresh_specific_users: failed to persist combat state")
+        try:
+            await self._db.bulk_upsert_total_damage(total_damage_rows, updated_at)
+        except Exception:
+            logger.warning("refresh_specific_users: failed to persist total damage")
 
         return recorded
 
@@ -631,6 +649,14 @@ class CitizenCache:
         except (KeyError, TypeError, ValueError):
             pass
         return None
+
+    @staticmethod
+    def _extract_total_damage(obj: Any) -> float | None:
+        """All-time damage (``rankings.userDamages.value``), or None."""
+        try:
+            return float(obj["rankings"]["userDamages"]["value"])
+        except (KeyError, TypeError, ValueError):
+            return None
 
     @staticmethod
     def _extract_skill_mode(obj: Any) -> str | None:

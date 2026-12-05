@@ -36,6 +36,7 @@ class DamageHistoryMixin:
         game_date: str,
         week_start: str,
         updated_at: str,
+        opens_day: bool,
     ) -> dict[str, int]:
         """Record one hourly ``weeklyUserDamages`` reading.
 
@@ -43,11 +44,14 @@ class DamageHistoryMixin:
         ``country_id``, ``mu_id``, ``mu_name`` and ``weekly_damage``.
 
         Writes the current-week snapshot, the weekly history row, and the
-        derived daily row for *game_date*.  When this is the first reading of
-        a new game day, the previous day is also closed out using this same
-        reading — the value the API publishes at the top of the hour that a
-        day starts is simultaneously the previous day's final total and the
-        new day's baseline, so both days stay exact.
+        derived daily row for *game_date*.  When *opens_day* is true (the
+        ranking was computed in the first hour of the day), the previous day is
+        also closed out using this same reading — it is simultaneously the
+        previous day's final total and the new day's baseline.
+
+        A player who first shows up later in the day (they were missing from
+        the earlier readings) starts the day from their last known value, so
+        that today's damage is not booked on an earlier day.
 
         Returns counts: ``{"weekly": n, "daily": n, "closed": n}``.
         """
@@ -70,9 +74,9 @@ class DamageHistoryMixin:
         prev_rows: dict[str, tuple[str, str, float]] = {}
         async with self._conn.execute(
             """
-            SELECT user_id, game_date, week_start, baseline
+            SELECT user_id, game_date, week_start, weekly_end
               FROM (
-                SELECT user_id, game_date, week_start, baseline,
+                SELECT user_id, game_date, week_start, weekly_end,
                        ROW_NUMBER() OVER (
                            PARTITION BY user_id ORDER BY game_date DESC
                        ) AS rn
@@ -109,10 +113,13 @@ class DamageHistoryMixin:
             else:
                 prev = prev_rows.get(uid)
                 if prev is not None and prev[1] == week_start:
-                    # Same week, new day: this reading is the day-boundary value,
-                    # so it is both the previous day's close and today's baseline.
-                    baseline = dmg
-                    closeout_rows.append((dmg, updated_at, uid, prev[0]))
+                    if opens_day:
+                        # This reading is the day-boundary value: both the
+                        # previous day's close and today's baseline.
+                        baseline = dmg
+                        closeout_rows.append((dmg, updated_at, uid, prev[0]))
+                    else:
+                        baseline = min(prev[2], dmg)
                 else:
                     # No prior reading, or the weekly counter reset at this very
                     # boundary (Monday 02:00) — the day starts from zero.

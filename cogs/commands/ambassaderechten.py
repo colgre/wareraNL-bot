@@ -36,6 +36,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from cogs.commands._base import CommandCogBase
+from services.embassy_categories import category_ids
 
 logger = logging.getLogger("discord_bot")
 
@@ -82,12 +83,18 @@ class AmbassadeRechtenCog(CommandCogBase, name="ambassaderechten"):
     def _production_guild_id(self) -> int:
         return int(self.config.get("guild_id") or 0)
 
+    async def _target_categories(self, guild_id: int) -> list[int]:
+        """The hardcoded categories plus the current embassy layout, which
+        /ambassadesverdelen can extend with new categories."""
+        embassy = await category_ids(self._db, self.config, guild_id)
+        return list(dict.fromkeys([*_TARGET_CATEGORY_IDS, *embassy]))
+
     @commands.Cog.listener()
     async def on_guild_channel_create(self, channel: discord.abc.GuildChannel) -> None:
         if channel.guild.id != self._production_guild_id():
             return
         category_id = getattr(channel, "category_id", None)
-        if category_id not in _TARGET_CATEGORY_IDS:
+        if category_id not in await self._target_categories(channel.guild.id):
             return
 
         roles_cfg = self.config.get("roles", {})
@@ -144,7 +151,8 @@ class AmbassadeRechtenCog(CommandCogBase, name="ambassaderechten"):
         grants_made = 0
         missing_categories: list[int] = []
 
-        for category_id in _TARGET_CATEGORY_IDS:
+        target_ids = await self._target_categories(interaction.guild.id)
+        for category_id in target_ids:
             category = interaction.guild.get_channel(category_id)
             if not isinstance(category, discord.CategoryChannel):
                 missing_categories.append(category_id)
@@ -165,7 +173,7 @@ class AmbassadeRechtenCog(CommandCogBase, name="ambassaderechten"):
                         )
 
         lines = [
-            f"✅ **{categories_done}/{len(_TARGET_CATEGORY_IDS)}** categorieën verwerkt "
+            f"✅ **{categories_done}/{len(target_ids)}** categorieën verwerkt "
             f"({channels_done} categorieën + kanalen in totaal).",
             f"• Nieuwe rechten toegevoegd: **{grants_made}** "
             f"(al aanwezige rechten zijn overgeslagen).",
