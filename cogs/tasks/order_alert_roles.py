@@ -37,11 +37,14 @@ class _ToggleButton(discord.ui.Button):
         self.kind = kind
 
     async def callback(self, interaction: discord.Interaction) -> None:
+        # Acknowledge first: the lookups and the role change below can take longer
+        # than the 3 seconds Discord allows, which shows "Interaction failed".
+        await interaction.response.defer(ephemeral=True)
         member = interaction.user
         db = getattr(interaction.client, "_ext_db", None)
         role = await alert_role(interaction.guild, db, self.kind) if interaction.guild else None
         if role is None or not isinstance(member, discord.Member):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "❌ Deze rol bestaat niet meer. Vraag een beheerder `/meldingrollen` uit te voeren.",
                 ephemeral=True,
             )
@@ -56,7 +59,7 @@ class _ToggleButton(discord.ui.Button):
         except discord.HTTPException as exc:
             logger.warning("meldingrollen: could not toggle %s for %s: %s", role.name, member.id, exc)
             text = "❌ Dat lukte niet, probeer het later opnieuw."
-        await interaction.response.send_message(text, ephemeral=True)
+        await interaction.followup.send(text, ephemeral=True)
 
 
 class OrderAlertRolesView(discord.ui.View):
@@ -77,7 +80,7 @@ def _embed() -> discord.Embed:
             "waar Nederland of jouw MU een order heeft.\n"
             f"📜 **{ROLE_NAMES['contract']}**: er is een contract-veiling voor een kant waar "
             "Nederland of jouw MU een order heeft.\n\n"
-            "De meldingen komen in het kanaal van je MU. Het MU-bevel stelt ze daar in met "
+            "De meldingen komen in het kanaal van je MU. Een MU commander stelt ze daar in met "
             "`/bountyping` en `/contractping`."
         ),
         colour=discord.Colour.gold(),
