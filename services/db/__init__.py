@@ -42,6 +42,8 @@ from .article_tips import ArticleTipsMixin
 from .base import DatabaseBase
 from .eco_donations import EcoDonationsMixin
 from .extension_auth import ExtensionAuthMixin
+from .bounty_order_alerts import BountyOrderAlertsMixin
+from .contract_order_alerts import ContractOrderAlertsMixin
 from .battle_drops import BattleDropsMixin
 from .battle_rankings import BattleRankingsMixin
 from .citizens import CitizensMixin
@@ -105,6 +107,8 @@ class Database(
     MusRegistryMixin,
     DivisionOverridesMixin,
     BattleDropsMixin,
+    BountyOrderAlertsMixin,
+    ContractOrderAlertsMixin,
     BattleRankingsMixin,
     ArticleTipsMixin,
     CompanyCensusMixin,

@@ -1247,3 +1247,60 @@ CREATE TABLE IF NOT EXISTS league_tracked (
     mu_id     TEXT,
     last_seen INTEGER NOT NULL
 );
+
+-- bounty_order_subs: channels (inside a war-guild MU category) that get pinged
+-- when a bounty appears on the side of a battle where the MU and/or the country
+-- (Nederland) has an order.  One row per channel; running the command again
+-- replaces it.  min_per_1m is the minimum bounty in CC per 1M damage.
+CREATE TABLE IF NOT EXISTS bounty_order_subs (
+    channel_id    TEXT PRIMARY KEY,
+    guild_id      TEXT NOT NULL,
+    mu_id         TEXT NOT NULL,
+    mu_name       TEXT NOT NULL,
+    country_order INTEGER NOT NULL DEFAULT 0,
+    mu_order      INTEGER NOT NULL DEFAULT 0,
+    min_per_1m    REAL NOT NULL,
+    created_by    TEXT,
+    created_at    TEXT NOT NULL
+);
+
+-- bounty_order_posts: the alert message sent per (channel, battle, side), so a
+-- bounty is announced once, edited when its rate changes, and removed when it
+-- ends -- also across restarts.  message_id is NULL if the message was deleted
+-- by hand (the bounty is then not announced again).
+CREATE TABLE IF NOT EXISTS bounty_order_posts (
+    channel_id  TEXT NOT NULL,
+    battle_id   TEXT NOT NULL,
+    side        TEXT NOT NULL,
+    rate_per_1m REAL NOT NULL,
+    message_id  TEXT,
+    PRIMARY KEY (channel_id, battle_id, side)
+);
+
+-- contract_order_subs: channels (inside a war-guild MU category) that get pinged
+-- when a mercenary contract auction is created for the side of a battle where
+-- the MU and/or the country (Nederland) has an order.  One row per channel.
+-- min_per_1m is the minimum contract rate in CC per 1M damage (currentPerK * 1000).
+CREATE TABLE IF NOT EXISTS contract_order_subs (
+    channel_id    TEXT PRIMARY KEY,
+    guild_id      TEXT NOT NULL,
+    mu_id         TEXT NOT NULL,
+    mu_name       TEXT NOT NULL,
+    country_order INTEGER NOT NULL DEFAULT 0,
+    mu_order      INTEGER NOT NULL DEFAULT 0,
+    min_per_1m    REAL NOT NULL,
+    created_by    TEXT,
+    created_at    TEXT NOT NULL
+);
+
+-- contract_order_posts: the alert message sent per (channel, auction), so an
+-- auction is announced once, edited when its rate/payout changes, and removed
+-- when it ends.  message_id is NULL if the message was deleted by hand.
+CREATE TABLE IF NOT EXISTS contract_order_posts (
+    channel_id  TEXT NOT NULL,
+    auction_id  TEXT NOT NULL,
+    rate_per_1m REAL NOT NULL,
+    payout      REAL NOT NULL DEFAULT 0,
+    message_id  TEXT,
+    PRIMARY KEY (channel_id, auction_id)
+);
