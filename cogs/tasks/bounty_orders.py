@@ -311,7 +311,7 @@ class BountyOrderAlerts(TaskCogBase, name="bounty_order_alerts"):
             lines.append(f"**Actief over:** <t:{int(bounty.pending_until)}:R>")
 
         embed = discord.Embed(
-            title=f"{'⏳ Aankomende' if pending else '💰'} bounty op onze kant: {cname(att)} vs {cname(dfn)}",
+            title=f"{'⏳ Aankomende bounty' if pending else '💰 Bounty'} op onze kant: {cname(dfn)} vs {cname(att)}",
             description="\n".join(lines),
             url=_BATTLE_URL.format(battle_id=battle_id),
             colour=discord.Colour.orange() if pending else discord.Colour.gold(),

@@ -370,7 +370,7 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
 
         battle_id = str(auction.get("battle") or "")
         embed = discord.Embed(
-            title=f"📜 Contract op onze kant: {cname(att)} vs {cname(dfn)}",
+            title=f"📜 Contract op onze kant: {cname(dfn)} vs {cname(att)}",
             description="\n".join(lines),
             url=_BATTLE_URL.format(battle_id=battle_id) if battle_id else None,
             colour=discord.Colour(0xE67E22),
