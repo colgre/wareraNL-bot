@@ -33,6 +33,7 @@ from services.order_alerts import (
     describe_order_sources,
     mu_for_channel,
     order_names,
+    rate_suggestions,
     side_has_order,
     unwrap,
 )
@@ -40,7 +41,6 @@ from services.order_alerts import (
 logger = logging.getLogger("discord_bot")
 
 _REPOST_RATE_STEP = 1.0      # edit the message when the rate moved by this much (CC / 1M)
-_SUGGESTED_RATES = (10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 120, 150)
 _PAGE_LIMIT = 50
 _MAX_PAGES = 10
 _MAX_BATTLE_LOOKUPS = 20     # battle.getById calls per poll for auctions on unlisted battles
@@ -93,16 +93,6 @@ def wanted_contracts(
     return wanted, unresolved
 
 
-async def _rate_suggestions(
-    interaction: discord.Interaction, current: str
-) -> list[app_commands.Choice[float]]:
-    return [
-        app_commands.Choice(name=f"{v} CC per 1M", value=float(v))
-        for v in _SUGGESTED_RATES
-        if not current or str(v).startswith(current.strip())
-    ][:25]
-
-
 class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
     """Order-aware contract pings per MU channel."""
 
@@ -133,7 +123,7 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
         mu_order="Melden als jullie MU een order op die kant heeft",
         min_contract="Minimale contractvergoeding in CC per 1M schade (bijv. 50)",
     )
-    @app_commands.autocomplete(min_contract=_rate_suggestions)
+    @app_commands.autocomplete(min_contract=rate_suggestions)
     async def instellen(
         self,
         interaction: discord.Interaction,

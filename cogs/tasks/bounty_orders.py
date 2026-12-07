@@ -39,6 +39,7 @@ from services.order_alerts import (
     describe_order_sources,
     mu_for_channel,
     order_names,
+    rate_suggestions,
     side_has_order,
     unwrap,
 )
@@ -47,7 +48,6 @@ logger = logging.getLogger("discord_bot")
 
 _MIN_NEW_POOL = 100.0        # CC; new bounties with a smaller pool are ignored
 _REPOST_RATE_STEP = 1.0      # edit the message when the rate moved by this much (CC / 1M)
-_SUGGESTED_BOUNTIES = (10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 120, 150)
 _SIDES = (("atk", "attacker"), ("dfn", "defender"))
 
 
@@ -110,16 +110,6 @@ def wanted_alerts(
     return wanted
 
 
-async def _bounty_suggestions(
-    interaction: discord.Interaction, current: str
-) -> list[app_commands.Choice[float]]:
-    return [
-        app_commands.Choice(name=f"{v} CC per 1M", value=float(v))
-        for v in _SUGGESTED_BOUNTIES
-        if not current or str(v).startswith(current.strip())
-    ][:25]
-
-
 class BountyOrderAlerts(TaskCogBase, name="bounty_order_alerts"):
     """Order-aware bounty pings per MU channel."""
 
@@ -150,7 +140,7 @@ class BountyOrderAlerts(TaskCogBase, name="bounty_order_alerts"):
         mu_order="Melden als jullie MU een order op die kant heeft",
         min_bounty="Minimale bounty in CC per 1M schade (bijv. 50)",
     )
-    @app_commands.autocomplete(min_bounty=_bounty_suggestions)
+    @app_commands.autocomplete(min_bounty=rate_suggestions)
     async def instellen(
         self,
         interaction: discord.Interaction,

@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 
 import discord
+from discord import app_commands
 
 logger = logging.getLogger("discord_bot")
 
@@ -21,6 +23,28 @@ RATE_EPSILON = 1e-6  # float noise: 0.03 * 1000 == 30.000000000000004
 ROLE_NAMES = {"bounty": "Bounty", "contract": "Contract"}
 
 _STATE_KEY = "order_alert_roles:{guild_id}"
+
+_SUGGESTED_RATES = (10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 120, 150)
+
+
+async def rate_suggestions(
+    interaction: discord.Interaction, current
+) -> list[app_commands.Choice[float]]:
+    """Autocomplete for a minimum rate in CC per 1M damage.
+
+    For a number option discord.py does not pass a string when the field is
+    empty but ``nan``, so *current* has to be normalised before use.
+    """
+    empty = current is None or (isinstance(current, float) and math.isnan(current))
+    text = "" if empty else str(current).strip().removesuffix(".0")
+    values = [v for v in _SUGGESTED_RATES if str(v).startswith(text)]
+    try:
+        typed = float(text)
+    except ValueError:
+        typed = 0.0
+    if 0 < typed <= 100000 and typed not in values:
+        values.insert(0, typed)  # any other amount is allowed too
+    return [app_commands.Choice(name=f"{v:g} CC per 1M", value=float(v)) for v in values][:25]
 
 
 async def load_state(db, guild_id: int) -> dict:
