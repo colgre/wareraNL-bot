@@ -14998,6 +14998,273 @@
           }
         }
       }
+    },
+    "/map.getRegionState": {
+      "post": {
+        "tags": [
+          "map"
+        ],
+        "description": "The live state of every region for the map: `version` (bumps on every change), `shapesVersion`, `countryShapesVersion`, `regions` (one per region: `regionId`, `props` with `countryId`, `development`, `revenue`, `population`, `residents`, `employees`, `resourceType`, `isLinkedToCapital`, colour `scheme`, and a `label` with the region name, capital flag, `countryCode`, `isResistance`, `labelIcons`) and `attackLines` (`from` / `to` coordinates of battles in progress). The map app reads it live instead of reloading the whole map when a battle starts or ends. Added after the 2026-12-06 mastery update; found by scanning the frontend and verified live (2026-12-06).",
+        "summary": "Get the live map state",
+        "operationId": "map.getRegionState",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {
+                  "version": 106,
+                  "shapesVersion": "8cab70c94980c88e",
+                  "countryShapesVersion": "60f69938c070d434",
+                  "regions": [
+                    {
+                      "regionId": "6813b7039403bc4170a5d671",
+                      "props": {
+                        "scheme": "orange",
+                        "countryId": "6813b6d446e731854c7ac7a0",
+                        "resourceType": "lithium",
+                        "isLinkedToCapital": true,
+                        "development": 501.46,
+                        "revenue": 218.4117,
+                        "population": 34,
+                        "residents": 125,
+                        "employees": 5500
+                      },
+                      "label": {
+                        "name": "Gelderland-Brabant",
+                        "isCapital": false,
+                        "countryCode": "nl",
+                        "isResistance": false,
+                        "labelIcons": [
+                          "resource-lithium"
+                        ]
+                      }
+                    }
+                  ],
+                  "attackLines": [
+                    {
+                      "from": [
+                        -55.1955,
+                        5.4314
+                      ],
+                      "to": [
+                        -53.0063,
+                        4.0825
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/map.getCountryShapes": {
+      "post": {
+        "tags": [
+          "map"
+        ],
+        "description": "Country borders as TopoJSON (`innerCountries`, `objects.countries`, `objects.countryLabels`) plus `relations` per country (`enemy`, `warsWith` country ids). Big (it holds every border); `version` changes when borders change, so cache it by that. Added after the 2026-12-06 mastery update; found by scanning the frontend and verified live (2026-12-06).",
+        "summary": "Get the country borders",
+        "operationId": "map.getCountryShapes",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {
+                  "version": "60f69938c070d434",
+                  "shapesVersion": "8cab70c94980c88e",
+                  "objects": {
+                    "countries": {
+                      "type": "GeometryCollection",
+                      "geometries": [
+                        "..."
+                      ]
+                    },
+                    "countryLabels": {
+                      "type": "GeometryCollection",
+                      "geometries": [
+                        "..."
+                      ]
+                    }
+                  },
+                  "innerCountries": {
+                    "type": "Topology",
+                    "objects": {},
+                    "arcs": [],
+                    "bbox": [
+                      -179.1,
+                      -60.0,
+                      179.9,
+                      83.6
+                    ],
+                    "transform": {}
+                  },
+                  "relations": {
+                    "6813b6d546e731854c7ac85c": {
+                      "enemy": "6813b6d546e731854c7ac865",
+                      "warsWith": [
+                        "6813b6d446e731854c7ac7e5"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/employee.getCompanyRosters": {
+      "post": {
+        "tags": [
+          "employee"
+        ],
+        "description": "For each company id: its `employees` (full employee records: `traits`, `potential`, `potentialMax`, `wage`, `wageExpectation`, `age`, `retireInDays`, `trainingHistory`, `breakdown`, ...) and `hourly` (`itemCode`, `production`, `toolboxes`, `wageCost`, `managerCost`, `cap`, `engineMultiplier`). The batch form of `employee.getCompanyRoster`. Added after the 2026-12-06 mastery update; found by scanning the frontend and verified live (2026-12-06).",
+        "summary": "Get the employees of several companies at once",
+        "operationId": "employee.getCompanyRosters",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "companyId": "695aa1e72c5a585646e32884",
+                    "employees": [
+                      "..."
+                    ],
+                    "hourly": {
+                      "itemCode": "lead",
+                      "production": 14.66,
+                      "toolboxes": 0.01,
+                      "wageCost": 0.516939,
+                      "managerCost": 0.037842,
+                      "cap": 3,
+                      "engineMultiplier": 1
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "companyIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Company ids to read"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "companyIds"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/seasonalEvent.getOpen": {
+      "post": {
+        "tags": [
+          "seasonalEvent"
+        ],
+        "description": "The code of the seasonal event running now (`event`), e.g. `christmas2026`. Added after the 2026-12-06 mastery update; found by scanning the frontend and verified live (2026-12-06).",
+        "summary": "Get the seasonal event that is open",
+        "operationId": "seasonalEvent.getOpen",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {
+                  "event": "christmas2026"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/skinStudio.getHitSounds": {
+      "post": {
+        "tags": [
+          "skinStudio"
+        ],
+        "description": "Map of skin key to the hit sound it plays (e.g. `medievalSpear` -> `spear`). Added after the 2026-12-06 mastery update; found by scanning the frontend and verified live (2026-12-06).",
+        "summary": "Get the hit sound of each skin",
+        "operationId": "skinStudio.getHitSounds",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "example": {
+                  "medievalSpear": "spear",
+                  "medievalSword": "sword",
+                  "tinyPixelKnife": "pixelSword",
+                  "darkEraKnife": "bluntHit"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
     }
   },
   "servers": [

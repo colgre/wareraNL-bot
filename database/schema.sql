@@ -1304,3 +1304,58 @@ CREATE TABLE IF NOT EXISTS contract_order_posts (
     message_id  TEXT,
     PRIMARY KEY (channel_id, auction_id)
 );
+
+-- country_money_transfers: treasury transfers between countries, from the game's
+-- event feed (event.getEventsPaginated, type countryMoneyTransfer), which goes back
+-- months, unlike transaction.getPaginatedTransactions (about 3 days).  An event
+-- lists its two countries as [sender, receiver] (the transaction calls them
+-- sellerCountryId and buyerCountryId; the receivers match who spends on contracts).
+-- Filled by rijksoverheid_web/app/services/mercenary_tracker.py.
+CREATE TABLE IF NOT EXISTS country_money_transfers (
+    event_id     TEXT PRIMARY KEY,
+    from_country TEXT NOT NULL,
+    to_country   TEXT NOT NULL,
+    money        REAL NOT NULL,
+    created_at   TEXT NOT NULL    -- ISO-8601 UTC
+);
+CREATE INDEX IF NOT EXISTS idx_country_money_transfers_at ON country_money_transfers(created_at);
+
+-- bounty_battles / battle_country_money: what each country's players earned per
+-- battle, bounty and contract money together (battleRanking.getRanking with
+-- dataType "money", type "country", per side; the country is the earner's own).
+-- contract_money is the part we know came from completed mercenary contracts
+-- (budget of the contract, credited to the MU's country), so bounty is
+-- money - contract_money.  battle_at is the battle's updatedAt (when it ended, or
+-- the last refresh while it is active); attacker_country / defender_country are
+-- the countries owning each side, i.e. whose bounty it is.  final = 1 once the
+-- battle has ended and its last figures are stored.
+-- Filled by rijksoverheid_web/app/services/mercenary_tracker.py.
+CREATE TABLE IF NOT EXISTS bounty_battles (
+    battle_id        TEXT PRIMARY KEY,
+    battle_at        TEXT NOT NULL,    -- ISO-8601 UTC
+    attacker_country TEXT,
+    defender_country TEXT,
+    final            INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_bounty_battles_at ON bounty_battles(battle_at);
+CREATE TABLE IF NOT EXISTS battle_country_money (
+    battle_id      TEXT NOT NULL,
+    side           TEXT NOT NULL,      -- 'attacker' | 'defender' (the side the earner fought on)
+    country_id     TEXT NOT NULL,      -- the earner's country
+    money          REAL NOT NULL,
+    contract_money REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (battle_id, side, country_id)
+);
+
+-- battle_mu_money: the same figures per MU (battleRanking type "mu", dataType
+-- "money"), kept only where something was left after the MU's own completed
+-- contracts in that battle side, so it is bounty (money - contract_money > 0).
+-- Used for "top MUs" in the bounty info of the contracts page.
+CREATE TABLE IF NOT EXISTS battle_mu_money (
+    battle_id      TEXT NOT NULL,
+    side           TEXT NOT NULL,
+    mu_id          TEXT NOT NULL,
+    money          REAL NOT NULL,
+    contract_money REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (battle_id, side, mu_id)
+);
