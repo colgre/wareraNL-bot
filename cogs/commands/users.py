@@ -27,6 +27,7 @@ from discord.ext import commands
 from discord.ext.commands import Context
 
 from cogs.commands._base import CommandCogBase
+from services.citizen_countries import citizen_country_ids
 
 logger = logging.getLogger("discord_bot")
 
@@ -1089,7 +1090,7 @@ class Users(CommandCogBase, name="users"):
             return
 
         db = await self._get_db()
-        nl_citizens = await db.get_nl_citizen_ids(nl_country_id)
+        nl_citizens = await db.get_nl_citizen_ids(citizen_country_ids(self.config))
         nl_citizen_ids = {uid for uid, _name in nl_citizens}
 
         nl_role = guild.get_role(int(nl_role_id))
@@ -1303,7 +1304,9 @@ class Users(CommandCogBase, name="users"):
             )
             return
 
-        nl_citizen_ids = {uid for uid, _ in await db.get_nl_citizen_ids(nl_country_id)}
+        nl_citizen_ids = {
+            uid for uid, _ in await db.get_nl_citizen_ids(citizen_country_ids(self.config))
+        }
         links = await db.get_identity_links_by_guild(guild_id=guild_id)
         not_nl_links = [
             link
@@ -1530,7 +1533,9 @@ class Users(CommandCogBase, name="users"):
         exception_ids = {e.strip() for e in (exceptions or "").split(",") if e.strip()}
 
         db = await self._get_db()
-        nl_citizen_ids = {uid for uid, _ in await db.get_nl_citizen_ids(nl_country_id)}
+        nl_citizen_ids = {
+            uid for uid, _ in await db.get_nl_citizen_ids(citizen_country_ids(self.config))
+        }
         members_to_filter: list[discord.Member] = []
         for member in nl_role.members:
             if member.bot:

@@ -25,7 +25,10 @@ hourly-swept cache would misrepresent):
    turn on a military base (``base`` upgrade — 12h to activate, see
    ``gameConfig.getGameConfig().upgradesConfig.base``) in a Nigeria region
    bordering the enemy country is posted, so the base is ready exactly when
-   priority runs out and both sides are free to attack again.
+   priority runs out and both sides are free to attack again.  If there is no
+   such region (the enemy has none left, or none that borders Nigeria), the
+   reminder asks for a bunker against revolts instead and lists the occupied
+   regions with the most resistance.
 
 The war-priority threshold uses ``hours_left <= N and not notified_12h``, so a
 cycle missed during downtime still fires late on the next poll rather than
@@ -82,6 +85,7 @@ _BUNKER_CHECK_GIVE_UP = timedelta(hours=6)
 # building. The "notified_12h" column/flag name below predates this bump; it
 # still means "the base-reminder threshold", not literally 12 hours.
 _BASE_WARNING_HOURS = 14
+_REVOLT_REGIONS_SHOWN = 3
 
 _POLL_MINUTES = 5
 
@@ -119,6 +123,58 @@ def _parse_ts(ts: object) -> datetime | None:
 
 def _ping_roles_mention() -> str:
     return " ".join(f"<@&{role_id}>" for role_id in _PING_ROLE_IDS)
+
+
+def _bordering_region(regions: dict, enemy_country_id: str | None) -> str | None:
+    """Name of a Nigeria region that borders a region the enemy holds."""
+    enemy_region_ids = {
+        rid for rid, r in regions.items()
+        if isinstance(r, dict) and r.get("country") == enemy_country_id
+    }
+    for rid, r in regions.items():
+        if not isinstance(r, dict) or r.get("country") != NIGERIA_COUNTRY_ID:
+            continue
+        if enemy_region_ids & set(r.get("neighbors") or []):
+            return r.get("name") or rid
+    return None
+
+
+def _revolt_risk_regions(regions: dict) -> list[tuple[str, float, float]]:
+    """``(name, resistance, max)`` of the occupied regions closest to a revolt."""
+    occupied = [
+        (r.get("name") or rid, float(r.get("resistance") or 0), float(r["resistanceMax"]))
+        for rid, r in regions.items()
+        if isinstance(r, dict)
+        and r.get("country") == NIGERIA_COUNTRY_ID
+        and r.get("initialCountry") not in (None, NIGERIA_COUNTRY_ID)
+        and r.get("resistance")
+        and r.get("resistanceMax")
+    ]
+    occupied.sort(key=lambda x: (x[1] / x[2], x[1]), reverse=True)
+    return occupied[:_REVOLT_REGIONS_SHOWN]
+
+
+def _bunker_advice(regions: dict, enemy_country_id: str | None, enemy_name: str) -> str:
+    """What to do when there is no enemy region to put a military base next to."""
+    holds_regions = any(
+        isinstance(r, dict) and r.get("country") == enemy_country_id for r in regions.values()
+    )
+    reason = (
+        f"Geen enkele Nigeriaanse regio grenst aan **{enemy_name}**"
+        if holds_regions
+        else f"**{enemy_name}** heeft geen regio's meer"
+    )
+    text = (
+        f"{reason}, dus een militaire basis heeft geen zin. "
+        "Activeer een bunker in een regio met hoge weerstand om je te verdedigen tegen opstanden."
+    )
+    risky = _revolt_risk_regions(regions)
+    if risky:
+        text += "\n\n**Hoogste weerstand:**\n" + "\n".join(
+            f"• **{name}**: {resistance:.0f}/{maximum:.0f} ({resistance / maximum:.0%})"
+            for name, resistance, maximum in risky
+        )
+    return text
 
 
 async def setup_schema(conn: aiosqlite.Connection) -> None:
@@ -474,32 +530,13 @@ class WarRemindersCog(commands.Cog, name="war_reminders"):
             return country.get("name") or enemy_country_id
         return enemy_country_id
 
-    async def _find_bordering_region(
-        self, sess: aiohttp.ClientSession, enemy_country_id: str | None
-    ) -> tuple[str, str] | None:
-        if not enemy_country_id:
-            return None
+    async def _fetch_regions(self, sess: aiohttp.ClientSession) -> dict | None:
         try:
             regions = await _get(sess, "region.getRegionsObject")
         except Exception as exc:
             logger.warning("war_reminders: failed to fetch regions: %s", exc)
             return None
-        if not isinstance(regions, dict):
-            return None
-
-        enemy_region_ids = {
-            rid for rid, r in regions.items()
-            if isinstance(r, dict) and r.get("country") == enemy_country_id
-        }
-        if not enemy_region_ids:
-            return None
-
-        for rid, r in regions.items():
-            if not isinstance(r, dict) or r.get("country") != NIGERIA_COUNTRY_ID:
-                continue
-            if enemy_region_ids & set(r.get("neighbors") or []):
-                return rid, r.get("name") or rid
-        return None
+        return regions if isinstance(regions, dict) else None
 
     async def _send_base_reminder(
         self, sess: aiohttp.ClientSession, enemy_country_id: str | None, priority_end: datetime
@@ -510,13 +547,20 @@ class WarRemindersCog(commands.Cog, name="war_reminders"):
             return
 
         enemy_name = await self._enemy_country_name(sess, enemy_country_id)
-        border = await self._find_bordering_region(sess, enemy_country_id)
+        regions = await self._fetch_regions(sess) if enemy_country_id else None
+        border = _bordering_region(regions, enemy_country_id) if regions else None
+        base_takes = (
+            "Een militaire basis duurt 12 uur om aan te zetten, dus begin nu zodat hij "
+            "klaar staat tegen die tijd.\n\n"
+        )
         if border:
-            _region_id, region_name = border
-            location_line = f"Zet een militaire basis aan in **{region_name}** (grenst aan {enemy_name})."
+            advice = f"{base_takes}Zet een militaire basis aan in **{border}** (grenst aan {enemy_name})."
+        elif regions:
+            # Nothing of the enemy to attack from a base: guard against revolts instead.
+            advice = _bunker_advice(regions, enemy_country_id, enemy_name)
         else:
-            location_line = (
-                f"Zet een militaire basis aan in een regio die grenst aan **{enemy_name}**."
+            advice = (
+                f"{base_takes}Zet een militaire basis aan in een regio die grenst aan **{enemy_name}**."
                 " (Geen grenzende Nigeriaanse regio automatisch gevonden, handmatig checken.)"
             )
 
@@ -526,9 +570,7 @@ class WarRemindersCog(commands.Cog, name="war_reminders"):
             description=(
                 f"De prioriteit in de oorlog met **{enemy_name}** loopt af {priority_end_str}. "
                 "Vanaf dat moment kan iedereen weer aanvallen.\n\n"
-                "Een militaire basis duurt 12 uur om aan te zetten, dus begin nu zodat hij "
-                "klaar staat tegen die tijd.\n\n"
-                f"{location_line}"
+                f"{advice}"
             ),
             colour=discord.Colour.gold(),
             timestamp=datetime.now(timezone.utc),

@@ -23,6 +23,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from cogs.commands._base import country_autocomplete
+from services.citizen_countries import citizen_country_ids
 from services.country_utils import _COUNTRY_ALIASES
 from services.embassy_categories import category_ids, pick_category
 from utils.checks import has_privileged_role
@@ -1677,14 +1678,16 @@ class Welcome(commands.Cog, name="welcome"):
 
         if request_type in {"citizen", "belgian", "foreigner"}:
             if request_type in {"citizen", "belgian"}:
-                target_name = "Netherlands" if is_nl else "Belgium"
+                # The Netherlands owns Nigeria, so Nigerians may be citizens too.
+                target_name = "Nederland of Nigeria" if is_nl else "Belgium"
                 if is_nl:
-                    target_country_id = self.config.get("nl_country_id")
+                    allowed_country_ids = citizen_country_ids(self.config)
                 else:
-                    target_country_id = await self._resolve_country_id_by_name(target_name)
+                    belgium_id = await self._resolve_country_id_by_name(target_name)
+                    allowed_country_ids = [belgium_id] if belgium_id else []
 
                 actual_country_id = user_data.get("country")
-                if not target_country_id or actual_country_id != target_country_id:
+                if not actual_country_id or actual_country_id not in allowed_country_ids:
                     name_map = {}
                     try:
                         name_map = await db.get_country_name_map()

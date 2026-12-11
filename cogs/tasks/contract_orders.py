@@ -11,6 +11,12 @@ The rate is the same unit as the bounty alerts: an auction's ``currentPerK``
 (CC per 1k damage) times 1000 is CC per 1M.  An auction is announced once,
 edited when its rate or payout changes (no second ping), and removed
 (un-pinging first) once it is no longer active or has expired.
+
+Nothing new is announced to an MU that still has a contract to finish.  That
+comes from the ``mercenary_contracts`` table, filled by the website's tracker
+(``rijksoverheid_web/app/services/mercenary_tracker.py``); without the tracker
+every auction is announced.  An auction skipped this way is still announced if
+it is open when the MU's contract is done.
 """
 
 from __future__ import annotations
@@ -18,7 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import discord
 from discord import app_commands
@@ -44,6 +50,7 @@ _REPOST_RATE_STEP = 1.0      # edit the message when the rate moved by this much
 _PAGE_LIMIT = 50
 _MAX_PAGES = 10
 _MAX_BATTLE_LOOKUPS = 20     # battle.getById calls per poll for auctions on unlisted battles
+_TRACKER_ALIVE_MINUTES = 30  # older contract data than this is not used
 
 
 def auction_rate_per_1m(auction: dict) -> float:
@@ -192,7 +199,8 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
     def _describe(country_order: bool, mu_order: bool, min_contract: float) -> str:
         return (
             f"Melding bij een contract van minimaal **{min_contract:g} CC per 1M** voor een kant "
-            f"waar {describe_order_sources(country_order, mu_order)} een order heeft."
+            f"waar {describe_order_sources(country_order, mu_order)} een order heeft.\n"
+            "Geen nieuwe meldingen zolang de MU zelf nog een contract moet afmaken."
         )
 
     # ── Poll loop ────────────────────────────────────────────────────────────
@@ -244,8 +252,11 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
                 break
         return auctions
 
-    async def _fetch_battles(self, auctions: list[dict]) -> dict[str, dict] | None:
-        """Battles the auctions are for: the active list, plus lookups for the rest."""
+    async def _fetch_battles(
+        self, auctions: list[dict]
+    ) -> tuple[dict[str, dict], set[str]] | None:
+        """Battles the auctions are for (the active list, plus lookups for the
+        rest), and the ids of the active ones."""
         try:
             resp = await self._client.get(
                 "/battle.getBattles",
@@ -259,6 +270,7 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
         if not isinstance(items, list):
             return None
         battles = {str(b["_id"]): b for b in items if isinstance(b, dict) and b.get("_id")}
+        active_ids = set(battles)
 
         lookups = 0
         for auction in auctions:
@@ -273,7 +285,19 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
                 continue
             if isinstance(got, dict) and got:
                 battles[battle_id] = got
-        return battles
+        return battles, active_ids
+
+    async def _busy_mus(self, active_battle_ids: set[str]) -> set[str]:
+        """MUs with an unfinished contract on a battle that is still going."""
+        since = datetime.now(timezone.utc) - timedelta(minutes=_TRACKER_ALIVE_MINUTES)
+        try:
+            open_contracts = await self._db.get_open_mercenary_contract_battles(
+                since.strftime("%Y-%m-%dT%H:%M:%S")
+            )
+        except Exception:
+            logger.exception("contract_orders: could not read running contracts")
+            return set()  # rather one ping too many than none at all
+        return {mu for mu, battles in open_contracts.items() if battles & active_battle_ids}
 
     async def _run_poll(self) -> None:
         subs = await self._db.get_contract_order_subs()
@@ -282,21 +306,25 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
         auctions = await self._fetch_auctions()
         if auctions is None:
             return  # keep existing messages; an API error must not clear them
-        battles = await self._fetch_battles(auctions)
-        if battles is None:
+        fetched = await self._fetch_battles(auctions)
+        if fetched is None:
             return
+        battles, active_battle_ids = fetched
+        busy = await self._busy_mus(active_battle_ids)
 
         nl_country_id = str(self.config.get("nl_country_id") or "")
         now_ts = time.time()
         for sub in subs:
             try:
-                await self._sync_channel(sub, auctions, battles, nl_country_id, now_ts)
+                await self._sync_channel(
+                    sub, auctions, battles, nl_country_id, now_ts, busy=sub["mu_id"] in busy
+                )
             except Exception:
                 logger.exception("contract_orders: sync failed for channel %s", sub["channel_id"])
 
     async def _sync_channel(
         self, sub: dict, auctions: list[dict], battles: dict[str, dict],
-        nl_country_id: str, now_ts: float,
+        nl_country_id: str, now_ts: float, busy: bool = False,
     ) -> None:
         channel = self.bot.get_channel(int(sub["channel_id"]))
         if channel is None:
@@ -313,7 +341,10 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
             payout = float(auction.get("currentPayout") or auction.get("budget") or 0)
             previous = posts.get(auction_id)
             if previous is None:
-                await self._announce(channel, sub, auction_id, auction, rate, payout, battle, side)
+                if not busy:  # not stored, so it is announced once the MU is free
+                    await self._announce(
+                        channel, sub, auction_id, auction, rate, payout, battle, side
+                    )
                 continue
             prev_rate, prev_payout, message_id = previous
             changed = (

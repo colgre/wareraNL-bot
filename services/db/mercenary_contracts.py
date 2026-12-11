@@ -239,6 +239,30 @@ class MercenaryContractsMixin:
     # Progress tracking
     # ------------------------------------------------------------------ #
 
+    async def get_open_mercenary_contract_battles(
+        self, tracker_alive_since: str
+    ) -> dict[str, set[str]]:
+        """``{mu_id: {battle_id, ...}}`` of contracts not finished yet.
+
+        A battle may have ended since: an unfinished contract stays pending until
+        the tracker gives up on it days later, so the caller has to check that.
+        Empty if no pending contract was seen since *tracker_alive_since*, i.e.
+        the tracker is not running and these rows cannot be trusted.
+        """
+        found: dict[str, set[str]] = {}
+        newest = ""
+        async with self._conn.execute(
+            """
+            SELECT mu_id, battle_id, COALESCE(last_checked_at, first_seen_at)
+              FROM mercenary_contracts
+             WHERE completed_at IS NULL AND tracking_ended_at IS NULL
+            """
+        ) as cur:
+            async for mu_id, battle_id, seen_at in cur:
+                found.setdefault(mu_id, set()).add(battle_id)
+                newest = max(newest, seen_at or "")
+        return found if newest >= tracker_alive_since else {}
+
     async def get_pending_battle_sides(self) -> list[tuple[str, str]]:
         """Distinct (battle_id, side) pairs with at least one contract still
         being tracked (not completed, not given up on)."""
