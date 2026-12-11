@@ -995,14 +995,23 @@ class CitizensMixin:
 
     # ── Weekly damage ──────────────────────────────────────────────────
 
-    async def get_nl_citizen_ids(self, country_id: str) -> list[tuple[str, str]]:
-        """Return [(user_id, citizen_name)] for all citizens of *country_id*."""
+    async def get_nl_citizen_ids(
+        self, country_id: str | list[str] | tuple[str, ...]
+    ) -> list[tuple[str, str]]:
+        """Return [(user_id, citizen_name)] for all citizens of *country_id*.
+
+        *country_id* may also be several ids (see ``services/citizen_countries``).
+        """
+        country_ids = [country_id] if isinstance(country_id, str) else list(country_id)
+        if not country_ids:
+            return []
+        placeholders = ",".join("?" for _ in country_ids)
         sql = (
             "SELECT user_id, COALESCE(citizen_name, user_id) "
-            "FROM citizen_levels WHERE country_id = ?"
+            f"FROM citizen_levels WHERE country_id IN ({placeholders})"
         )
         rows: list[tuple[str, str]] = []
-        async with self._conn.execute(sql, (country_id,)) as cur:
+        async with self._conn.execute(sql, tuple(country_ids)) as cur:
             async for row in cur:
                 rows.append((str(row[0]), str(row[1])))
         return rows

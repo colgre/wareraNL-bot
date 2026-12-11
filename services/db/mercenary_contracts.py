@@ -239,6 +239,30 @@ class MercenaryContractsMixin:
     # Progress tracking
     # ------------------------------------------------------------------ #
 
+    async def get_open_mercenary_contract_battles(
+        self, tracker_alive_since: str
+    ) -> dict[str, set[str]]:
+        """``{mu_id: {battle_id, ...}}`` of contracts not finished yet.
+
+        A battle may have ended since: an unfinished contract stays pending until
+        the tracker gives up on it days later, so the caller has to check that.
+        Empty if no pending contract was seen since *tracker_alive_since*, i.e.
+        the tracker is not running and these rows cannot be trusted.
+        """
+        found: dict[str, set[str]] = {}
+        newest = ""
+        async with self._conn.execute(
+            """
+            SELECT mu_id, battle_id, COALESCE(last_checked_at, first_seen_at)
+              FROM mercenary_contracts
+             WHERE completed_at IS NULL AND tracking_ended_at IS NULL
+            """
+        ) as cur:
+            async for mu_id, battle_id, seen_at in cur:
+                found.setdefault(mu_id, set()).add(battle_id)
+                newest = max(newest, seen_at or "")
+        return found if newest >= tracker_alive_since else {}
+
     async def get_pending_battle_sides(self) -> list[tuple[str, str]]:
         """Distinct (battle_id, side) pairs with at least one contract still
         being tracked (not completed, not given up on)."""
@@ -576,3 +600,236 @@ class MercenaryContractsMixin:
                     "avg_gear_rarity": float(row[13]) if row[13] is not None else None,
                 })
         return rows
+
+    # ------------------------------------------------------------------ #
+    # Country view: contract money per paying country / MU country, and
+    # treasury transfers between countries
+    # ------------------------------------------------------------------ #
+
+    async def get_mercenary_country_flows(self, since_iso: Optional[str]) -> list[dict]:
+        """Completed contracts since *since_iso* (None = all on file), summed per
+        (paying country, MU): the MU's own country comes from known_mus."""
+        sql = (
+            "SELECT mc.for_country, mc.mu_id, k.mu_name, k.country_id, k.avatar_url,"
+            "       COUNT(*), COALESCE(SUM(mc.budget), 0), COALESCE(SUM(mc.completed_damage), 0)"
+            "  FROM mercenary_contracts mc"
+            "  LEFT JOIN known_mus k ON k.mu_id = mc.mu_id"
+            " WHERE mc.completed_at IS NOT NULL"
+        )
+        params: tuple = ()
+        if since_iso:
+            sql += " AND mc.completed_at >= ?"
+            params = (since_iso,)
+        sql += " GROUP BY mc.for_country, mc.mu_id"
+        rows: list[dict] = []
+        async with self._conn.execute(sql, params) as cur:
+            async for r in cur:
+                rows.append({
+                    "payer": r[0], "mu_id": r[1], "mu_name": r[2] or r[1], "mu_country": r[3],
+                    "avatar_url": r[4], "contracts": r[5], "money": float(r[6]), "damage": float(r[7]),
+                })
+        return rows
+
+    async def insert_country_transfers(
+        self, rows: list[tuple[str, str, str, float, str]]
+    ) -> int:
+        """rows: (event_id, from_country, to_country, money, created_at). Returns new rows."""
+        before = self._conn.total_changes
+        await self._conn.executemany(
+            "INSERT OR IGNORE INTO country_money_transfers"
+            " (event_id, from_country, to_country, money, created_at) VALUES (?, ?, ?, ?, ?)",
+            rows,
+        )
+        await self._conn.commit()
+        return self._conn.total_changes - before
+
+    async def get_latest_country_transfer_at(self) -> Optional[str]:
+        async with self._conn.execute("SELECT MAX(created_at) FROM country_money_transfers") as cur:
+            row = await cur.fetchone()
+        return row[0] if row and row[0] else None
+
+    async def get_country_transfer_totals(self, since_iso: Optional[str]) -> tuple[list[dict], Optional[str]]:
+        """Transfers since *since_iso* summed per (from, to), plus the oldest transfer on file."""
+        sql = ("SELECT from_country, to_country, COUNT(*), SUM(money) FROM country_money_transfers")
+        params: tuple = ()
+        if since_iso:
+            sql += " WHERE created_at >= ?"
+            params = (since_iso,)
+        sql += " GROUP BY from_country, to_country"
+        rows: list[dict] = []
+        async with self._conn.execute(sql, params) as cur:
+            async for r in cur:
+                rows.append({"from": r[0], "to": r[1], "transfers": r[2], "money": float(r[3] or 0)})
+        async with self._conn.execute("SELECT MIN(created_at) FROM country_money_transfers") as cur:
+            row = await cur.fetchone()
+        return rows, (row[0] if row and row[0] else None)
+
+    # ------------------------------------------------------------------ #
+    # Bounty per battle and country (see bounty_battles in schema.sql)
+    # ------------------------------------------------------------------ #
+
+    async def get_bounty_battle_states(self, battle_ids: list[str]) -> dict[str, int]:
+        """battle_id -> final flag for the battles already stored."""
+        states: dict[str, int] = {}
+        for i in range(0, len(battle_ids), 500):
+            chunk = battle_ids[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            async with self._conn.execute(
+                f"SELECT battle_id, final FROM bounty_battles WHERE battle_id IN ({marks})", chunk
+            ) as cur:
+                async for bid, final in cur:
+                    states[bid] = final
+        return states
+
+    async def get_completed_contract_money(self, battle_id: str) -> dict[tuple[str, str], float]:
+        """(side, MU country) -> budget of the completed contracts in this battle."""
+        out: dict[tuple[str, str], float] = {}
+        async with self._conn.execute(
+            "SELECT mc.for_country_side, k.country_id, COALESCE(SUM(mc.budget), 0)"
+            "  FROM mercenary_contracts mc LEFT JOIN known_mus k ON k.mu_id = mc.mu_id"
+            " WHERE mc.battle_id = ? AND mc.completed_at IS NOT NULL"
+            " GROUP BY mc.for_country_side, k.country_id",
+            (battle_id,),
+        ) as cur:
+            async for side, country, money in cur:
+                if country:
+                    out[(side, country)] = float(money)
+        return out
+
+    async def save_battle_country_money(
+        self, battle_id: str, battle_at: str, attacker_country: Optional[str],
+        defender_country: Optional[str], final: bool, rows: list[tuple[str, str, float]],
+        mu_rows: Optional[list[tuple[str, str, float]]] = None,
+    ) -> None:
+        """rows: (side, country_id, money).  Replaces the stored figures of a
+        battle.  contract_money never goes down: contract rows are pruned after a
+        while, and a refresh must not turn their money back into bounty."""
+        contract = await self.get_completed_contract_money(battle_id)
+        old: dict[tuple[str, str], float] = {}
+        async with self._conn.execute(
+            "SELECT side, country_id, contract_money FROM battle_country_money WHERE battle_id = ?",
+            (battle_id,),
+        ) as cur:
+            async for side, country, cm in cur:
+                old[(side, country)] = float(cm)
+        await self._conn.execute("DELETE FROM battle_country_money WHERE battle_id = ?", (battle_id,))
+        await self._conn.executemany(
+            "INSERT INTO battle_country_money (battle_id, side, country_id, money, contract_money)"
+            " VALUES (?, ?, ?, ?, ?)",
+            [
+                (battle_id, side, country, money,
+                 min(money, max(contract.get((side, country), 0.0), old.get((side, country), 0.0))))
+                for side, country, money in rows
+            ],
+        )
+        if mu_rows is not None:
+            by_mu: dict[tuple[str, str], float] = {}
+            async with self._conn.execute(
+                "SELECT for_country_side, mu_id, COALESCE(SUM(budget), 0) FROM mercenary_contracts"
+                " WHERE battle_id = ? AND completed_at IS NOT NULL GROUP BY for_country_side, mu_id",
+                (battle_id,),
+            ) as cur:
+                async for side, mu_id, money in cur:
+                    by_mu[(side, mu_id)] = float(money)
+            old_mu: dict[tuple[str, str], float] = {}
+            async with self._conn.execute(
+                "SELECT side, mu_id, contract_money FROM battle_mu_money WHERE battle_id = ?", (battle_id,)
+            ) as cur:
+                async for side, mu_id, cm in cur:
+                    old_mu[(side, mu_id)] = float(cm)
+            await self._conn.execute("DELETE FROM battle_mu_money WHERE battle_id = ?", (battle_id,))
+            kept = []
+            for side, mu_id, money in mu_rows:
+                cm = min(money, max(by_mu.get((side, mu_id), 0.0), old_mu.get((side, mu_id), 0.0)))
+                if money - cm > 0.005:
+                    kept.append((battle_id, side, mu_id, money, cm))
+            await self._conn.executemany(
+                "INSERT INTO battle_mu_money (battle_id, side, mu_id, money, contract_money)"
+                " VALUES (?, ?, ?, ?, ?)", kept,
+            )
+        await self._conn.execute(
+            "INSERT INTO bounty_battles (battle_id, battle_at, attacker_country, defender_country, final)"
+            " VALUES (?, ?, ?, ?, ?)"
+            " ON CONFLICT(battle_id) DO UPDATE SET battle_at = excluded.battle_at,"
+            "   attacker_country = excluded.attacker_country,"
+            "   defender_country = excluded.defender_country, final = excluded.final",
+            (battle_id, battle_at, attacker_country, defender_country, 1 if final else 0),
+        )
+        await self._conn.commit()
+
+    async def get_country_bounty_totals(self, since_iso: Optional[str]) -> tuple[list[dict], Optional[str]]:
+        """Bounty (money minus contract money) since *since_iso*, summed per
+        (country whose side paid it, country whose player earned it), plus the
+        oldest battle on file."""
+        sql = (
+            "SELECT CASE m.side WHEN 'attacker' THEN b.attacker_country ELSE b.defender_country END,"
+            "       m.country_id, COUNT(DISTINCT m.battle_id), SUM(MAX(m.money - m.contract_money, 0))"
+            "  FROM battle_country_money m JOIN bounty_battles b ON b.battle_id = m.battle_id"
+        )
+        params: tuple = ()
+        if since_iso:
+            sql += " WHERE b.battle_at >= ?"
+            params = (since_iso,)
+        sql += " GROUP BY 1, 2"
+        rows: list[dict] = []
+        async with self._conn.execute(sql, params) as cur:
+            async for payer, earner, battles, money in cur:
+                if money and money > 0:
+                    rows.append({"payer": payer, "earner": earner, "battles": battles, "money": float(money)})
+        async with self._conn.execute("SELECT MIN(battle_at) FROM bounty_battles") as cur:
+            row = await cur.fetchone()
+        return rows, (row[0] if row and row[0] else None)
+
+    async def reset_bounty_final(self) -> None:
+        """Mark every stored battle as not final so the next pass reads it again."""
+        await self._conn.execute("UPDATE bounty_battles SET final = 0")
+        await self._conn.commit()
+
+    async def get_bounty_top_mus(
+        self, since_iso: Optional[str], payer: str, earner: str, limit: int = 10
+    ) -> list[dict]:
+        """Top MUs of country *earner* by bounty in battle sides owned by *payer*."""
+        sql = (
+            "SELECT m.mu_id, k.mu_name, k.avatar_url, COUNT(DISTINCT m.battle_id),"
+            "       SUM(m.money - m.contract_money) AS bounty"
+            "  FROM battle_mu_money m"
+            "  JOIN bounty_battles b ON b.battle_id = m.battle_id"
+            "  JOIN known_mus k ON k.mu_id = m.mu_id"
+            " WHERE k.country_id = ?"
+            "   AND CASE m.side WHEN 'attacker' THEN b.attacker_country ELSE b.defender_country END = ?"
+        )
+        params: list = [earner, payer]
+        if since_iso:
+            sql += " AND b.battle_at >= ?"
+            params.append(since_iso)
+        sql += " GROUP BY m.mu_id ORDER BY bounty DESC LIMIT ?"
+        params.append(limit)
+        out: list[dict] = []
+        async with self._conn.execute(sql, params) as cur:
+            async for mu_id, name, avatar, battles, money in cur:
+                out.append({"id": mu_id, "name": name or mu_id, "avatar_url": avatar,
+                            "battles": battles, "money": float(money)})
+        return out
+
+    async def get_country_transfers_between(
+        self, since_iso: Optional[str], sender: str, receiver: str, limit: int = 12
+    ) -> tuple[list[dict], int, float]:
+        """The latest transfers from *sender* to *receiver* since *since_iso*, plus
+        how many there are and their sum."""
+        where = "from_country = ? AND to_country = ?"
+        params: list = [sender, receiver]
+        if since_iso:
+            where += " AND created_at >= ?"
+            params.append(since_iso)
+        async with self._conn.execute(
+            f"SELECT COUNT(*), COALESCE(SUM(money), 0) FROM country_money_transfers WHERE {where}", params
+        ) as cur:
+            count, total = await cur.fetchone()
+        rows: list[dict] = []
+        async with self._conn.execute(
+            f"SELECT created_at, money FROM country_money_transfers WHERE {where}"
+            " ORDER BY created_at DESC LIMIT ?", params + [limit],
+        ) as cur:
+            async for at, money in cur:
+                rows.append({"at": at, "money": float(money)})
+        return rows, count, float(total)
