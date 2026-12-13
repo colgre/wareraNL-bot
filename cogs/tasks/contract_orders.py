@@ -16,7 +16,9 @@ Nothing new is announced to an MU that still has a contract to finish.  That
 comes from the ``mercenary_contracts`` table, filled by the website's tracker
 (``rijksoverheid_web/app/services/mercenary_tracker.py``); without the tracker
 every auction is announced.  An auction skipped this way is still announced if
-it is open when the MU's contract is done.
+it is open when the MU's contract is done.  The same goes for a side where the MU
+gets less damage bonus than ``min_damage_bonus_percent`` (default 50, see
+``services/damage_bonus.py``).
 """
 
 from __future__ import annotations
@@ -32,14 +34,22 @@ from discord.ext import tasks
 
 from cogs.tasks._base import TaskCogBase
 from cogs.tasks.bounty import _BATTLE_URL, _unping_and_delete
+from services.damage_bonus import (
+    DamageBonusEstimator,
+    bonus_ok,
+    bonus_requirement,
+    safe_estimate,
+)
 from services.order_alerts import (
     RATE_EPSILON,
     NameCache,
-    alert_role,
+    MIN_CONTRACT_RATE,
+    alert_roles,
+    contract_rate_suggestions,
     describe_order_sources,
+    mentions,
     mu_for_channel,
     order_names,
-    rate_suggestions,
     side_has_order,
     unwrap,
 )
@@ -93,7 +103,7 @@ def wanted_contracts(
             continue
         side = battle.get(str(auction.get("forCountrySide") or "")) or {}
         rate = auction_rate_per_1m(auction)
-        if rate < sub["min_per_1m"] - RATE_EPSILON:
+        if rate < max(sub["min_per_1m"], MIN_CONTRACT_RATE) - RATE_EPSILON:
             continue
         if side_has_order(sub, side, nl_country_id):
             wanted[auction_id] = (auction, rate, battle, side)
@@ -112,6 +122,7 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
     def __init__(self, bot) -> None:
         self.bot = bot
         self._names = NameCache()
+        self._bonus = DamageBonusEstimator(lambda: self._client)
 
     def cog_load(self) -> None:
         self.poll.start()
@@ -128,15 +139,15 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
     @app_commands.describe(
         land_order="Melden als Nederland een order op die kant heeft",
         mu_order="Melden als jullie MU een order op die kant heeft",
-        min_contract="Minimale contractvergoeding in CC per 1M schade (bijv. 50)",
+        min_contract="Minimale contractvergoeding in CC per 1M schade (minimaal 50)",
     )
-    @app_commands.autocomplete(min_contract=rate_suggestions)
+    @app_commands.autocomplete(min_contract=contract_rate_suggestions)
     async def instellen(
         self,
         interaction: discord.Interaction,
         land_order: bool,
         mu_order: bool,
-        min_contract: app_commands.Range[float, 0.01, 100000.0],
+        min_contract: app_commands.Range[float, MIN_CONTRACT_RATE, 100000.0],
     ) -> None:
         await interaction.response.defer(ephemeral=True)
         if not (land_order or mu_order):
@@ -158,14 +169,15 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
             str(interaction.channel_id), str(interaction.guild_id), mu_id, mu_name,
             land_order, mu_order, float(min_contract), str(interaction.user.id),
         )
-        role = await alert_role(interaction.guild, self._db, "contract")
+        roles = await alert_roles(interaction.guild, self._db, "contract", float(min_contract))
         await interaction.followup.send(
             f"✅ Ingesteld voor **{mu_name}**.\n{self._describe(land_order, mu_order, min_contract)}\n"
             + (
-                f"Ik ping {role.mention}; leden kiezen die rol zelf met de knop in het meldingen-kanaal."
-                if role
-                else "⚠️ De Contract-rol bestaat nog niet, dus ik meld zonder ping. "
-                "Een beheerder maakt hem aan met `/meldingrollen`."
+                "Ik ping de Contract-rollen tot en met de hoogte van het contract; leden kiezen zelf "
+                "vanaf welke waarde met de knoppen in het meldingen-kanaal."
+                if roles
+                else "⚠️ De Contract-rollen bestaan nog niet, dus ik meld zonder ping. "
+                "Een beheerder maakt ze aan met `/meldingrollen`."
             ),
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
@@ -195,12 +207,12 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
         await self._clear_posts(interaction.channel)
         await interaction.followup.send("✅ Contractmelding uitgezet.", ephemeral=True)
 
-    @staticmethod
-    def _describe(country_order: bool, mu_order: bool, min_contract: float) -> str:
+    def _describe(self, country_order: bool, mu_order: bool, min_contract: float) -> str:
         return (
-            f"Melding bij een contract van minimaal **{min_contract:g} CC per 1M** voor een kant "
+            f"Melding bij een contract van minimaal **{max(min_contract, MIN_CONTRACT_RATE):g} CC per 1M** voor een kant "
             f"waar {describe_order_sources(country_order, mu_order)} een order heeft.\n"
             "Geen nieuwe meldingen zolang de MU zelf nog een contract moet afmaken."
+            f"{bonus_requirement(self.config)}"
         )
 
     # ── Poll loop ────────────────────────────────────────────────────────────
@@ -341,7 +353,12 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
             payout = float(auction.get("currentPayout") or auction.get("budget") or 0)
             previous = posts.get(auction_id)
             if previous is None:
-                if not busy:  # not stored, so it is announced once the MU is free
+                # Neither case is stored, so the contract is announced once the
+                # MU is free / the bonus is high enough.
+                if not busy and await bonus_ok(
+                    self._bonus, self.config, sub["mu_id"], battle,
+                    str(auction.get("forCountrySide") or ""),
+                ):
                     await self._announce(
                         channel, sub, auction_id, auction, rate, payout, battle, side
                     )
@@ -381,6 +398,9 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
         lines.append(f"**Vergoeding:** {rate:g} CC per 1M schade")
         if payout > 0:
             lines.append(f"**Budget:** {payout:,.0f} CC")
+        estimate = await safe_estimate(self._bonus, battle, side_key, sub["mu_id"])
+        if estimate is not None:
+            lines.append(f"**Schadebonus MU:** ±{estimate.describe()}")
         if auction.get("minimumDamage"):
             lines.append(f"**Minimum schade:** {int(auction['minimumDamage']):,}")
         if auction.get("professionalsOnly"):
@@ -399,8 +419,8 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
         )
         embed.set_footer(text="WarEra — order-melding")
 
-        role = await alert_role(channel.guild, self._db, "contract")
-        return embed, (role.mention if role else None)
+        roles = await alert_roles(channel.guild, self._db, "contract", rate)
+        return embed, mentions(roles)
 
     async def _announce(
         self, channel, sub, auction_id, auction, rate, payout, battle, side

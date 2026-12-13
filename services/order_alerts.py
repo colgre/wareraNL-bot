@@ -19,32 +19,52 @@ logger = logging.getLogger("discord_bot")
 
 RATE_EPSILON = 1e-6  # float noise: 0.03 * 1000 == 30.000000000000004
 
-# Alert kind -> name of the Discord role members get with the button.
+# Alert kind -> start of the names of the Discord roles members get with the buttons.
 ROLE_NAMES = {"bounty": "Bounty", "contract": "Contract"}
+
+# Alert kind -> the levels (CC per 1M damage) there is a role for.  A member picks
+# the level from which they want a ping; an alert pings every role up to its rate.
+LEVELS = {
+    "bounty": (10, 20, 30, 40, 50, 75, 100),
+    "contract": (50, 60, 80, 100, 150),
+}
+MIN_CONTRACT_RATE = 50.0  # the game does not allow contracts under this
 
 _STATE_KEY = "order_alert_roles:{guild_id}"
 
 _SUGGESTED_RATES = (10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 120, 150)
 
 
-async def rate_suggestions(
-    interaction: discord.Interaction, current
-) -> list[app_commands.Choice[float]]:
-    """Autocomplete for a minimum rate in CC per 1M damage.
+def _suggest_rates(current, floor: float) -> list[app_commands.Choice[float]]:
+    """Choices for a minimum rate in CC per 1M damage, none under *floor*.
 
     For a number option discord.py does not pass a string when the field is
     empty but ``nan``, so *current* has to be normalised before use.
     """
     empty = current is None or (isinstance(current, float) and math.isnan(current))
     text = "" if empty else str(current).strip().removesuffix(".0")
-    values = [v for v in _SUGGESTED_RATES if str(v).startswith(text)]
+    values = [v for v in _SUGGESTED_RATES if v >= floor and str(v).startswith(text)]
     try:
         typed = float(text)
     except ValueError:
         typed = 0.0
-    if 0 < typed <= 100000 and typed not in values:
+    if typed > 0 and typed >= floor and typed <= 100000 and typed not in values:
         values.insert(0, typed)  # any other amount is allowed too
     return [app_commands.Choice(name=f"{v:g} CC per 1M", value=float(v)) for v in values][:25]
+
+
+async def rate_suggestions(
+    interaction: discord.Interaction, current
+) -> list[app_commands.Choice[float]]:
+    """Autocomplete for a minimum bounty."""
+    return _suggest_rates(current, 0.0)
+
+
+async def contract_rate_suggestions(
+    interaction: discord.Interaction, current
+) -> list[app_commands.Choice[float]]:
+    """Autocomplete for a minimum contract rate (not under the floor)."""
+    return _suggest_rates(current, MIN_CONTRACT_RATE)
 
 
 async def load_state(db, guild_id: int) -> dict:
@@ -61,12 +81,40 @@ async def save_state(db, guild_id: int, state: dict) -> None:
     await db.set_poll_state(_STATE_KEY.format(guild_id=guild_id), json.dumps(state))
 
 
-async def alert_role(guild: discord.Guild, db, kind: str) -> discord.Role | None:
-    """The role to ping for *kind* ("bounty" / "contract"), or None if not set up."""
-    state = await load_state(db, guild.id)
-    role_id = (state.get("roles") or {}).get(kind)
-    role = guild.get_role(int(role_id)) if role_id else None
-    return role or discord.utils.get(guild.roles, name=ROLE_NAMES[kind])
+def role_name(kind: str, level: int) -> str:
+    return f"{ROLE_NAMES[kind]} ≥{level}"
+
+
+def level_role_ids(state: dict, kind: str) -> dict[int, int]:
+    """``{level: role_id}`` stored for *kind* by ``/meldingrollen``."""
+    stored = (state.get("level_roles") or {}).get(kind) or {}
+    out = {}
+    for level, role_id in stored.items():
+        try:
+            out[int(level)] = int(role_id)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+async def level_roles(guild: discord.Guild, db, kind: str) -> dict[int, discord.Role | None]:
+    """The role of every level of *kind* (None where it does not exist)."""
+    ids = level_role_ids(await load_state(db, guild.id), kind)
+    return {
+        level: (guild.get_role(ids[level]) if level in ids else None)
+        or discord.utils.get(guild.roles, name=role_name(kind, level))
+        for level in LEVELS[kind]
+    }
+
+
+async def alert_roles(guild: discord.Guild, db, kind: str, rate: float) -> list[discord.Role]:
+    """The roles to ping for an alert of *rate* CC per 1M: every level up to the rate."""
+    roles = await level_roles(guild, db, kind)
+    return [r for level, r in roles.items() if r is not None and level <= rate + RATE_EPSILON]
+
+
+def mentions(roles: list[discord.Role]) -> str | None:
+    return " ".join(r.mention for r in roles) or None
 
 
 async def mu_for_channel(db, channel) -> tuple[str, str] | None:

@@ -10,7 +10,9 @@ the war guild already keeps (``war_mu_roles``, role_type "category").
 Like the main bounty alerts (``cogs/tasks/bounty.py``) it announces a bounty
 once, edits the message when the rate changes (no second ping), and removes it
 (un-pinging first) when the bounty runs out or the battle ends.  It does not
-announce new bounties whose pool is under 100 CC.
+announce new bounties whose pool is under 100 CC, nor on a side where the MU gets
+less damage bonus than ``min_damage_bonus_percent`` (default 50, see
+``services/damage_bonus.py``).
 
 Battle sides carry ``countryOrders`` / ``muOrders`` (id lists) and
 ``moneyPer1kDamages`` / ``moneyPool`` / ``moneyPoolTotal`` / ``bountyEffectiveAt``.
@@ -32,11 +34,18 @@ from discord.ext import tasks
 
 from cogs.tasks._base import TaskCogBase
 from cogs.tasks.bounty import _BATTLE_URL, _unping_and_delete
+from services.damage_bonus import (
+    DamageBonusEstimator,
+    bonus_ok,
+    bonus_requirement,
+    safe_estimate,
+)
 from services.order_alerts import (
     RATE_EPSILON,
     NameCache,
-    alert_role,
+    alert_roles,
     describe_order_sources,
+    mentions,
     mu_for_channel,
     order_names,
     rate_suggestions,
@@ -49,6 +58,7 @@ logger = logging.getLogger("discord_bot")
 _MIN_NEW_POOL = 100.0        # CC; new bounties with a smaller pool are ignored
 _REPOST_RATE_STEP = 1.0      # edit the message when the rate moved by this much (CC / 1M)
 _SIDES = (("atk", "attacker"), ("dfn", "defender"))
+_SIDE_NAMES = dict(_SIDES)
 
 
 @dataclass(frozen=True)
@@ -122,6 +132,7 @@ class BountyOrderAlerts(TaskCogBase, name="bounty_order_alerts"):
     def __init__(self, bot) -> None:
         self.bot = bot
         self._names = NameCache()
+        self._bonus = DamageBonusEstimator(lambda: self._client)
 
     def cog_load(self) -> None:
         self.poll.start()
@@ -168,14 +179,15 @@ class BountyOrderAlerts(TaskCogBase, name="bounty_order_alerts"):
             str(interaction.channel_id), str(interaction.guild_id), mu_id, mu_name,
             land_order, mu_order, float(min_bounty), str(interaction.user.id),
         )
-        role = await alert_role(interaction.guild, self._db, "bounty")
+        roles = await alert_roles(interaction.guild, self._db, "bounty", float(min_bounty))
         await interaction.followup.send(
             f"✅ Ingesteld voor **{mu_name}**.\n{self._describe(land_order, mu_order, min_bounty)}\n"
             + (
-                f"Ik ping {role.mention}; leden kiezen die rol zelf met de knop in het meldingen-kanaal."
-                if role
-                else "⚠️ De Bounty-rol bestaat nog niet, dus ik meld zonder ping. "
-                "Een beheerder maakt hem aan met `/meldingrollen`."
+                "Ik ping de Bounty-rollen tot en met de hoogte van de bounty; leden kiezen zelf "
+                "vanaf welke waarde met de knoppen in het meldingen-kanaal."
+                if roles
+                else "⚠️ De Bounty-rollen bestaan nog niet, dus ik meld zonder ping. "
+                "Een beheerder maakt ze aan met `/meldingrollen`."
             ),
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
@@ -205,11 +217,11 @@ class BountyOrderAlerts(TaskCogBase, name="bounty_order_alerts"):
         await self._clear_posts(interaction.channel)
         await interaction.followup.send("✅ Bountymelding uitgezet.", ephemeral=True)
 
-    @staticmethod
-    def _describe(country_order: bool, mu_order: bool, min_bounty: float) -> str:
+    def _describe(self, country_order: bool, mu_order: bool, min_bounty: float) -> str:
         return (
             f"Melding bij een bounty van minimaal **{min_bounty:g} CC per 1M** op een kant "
             f"waar {describe_order_sources(country_order, mu_order)} een order heeft."
+            f"{bonus_requirement(self.config)}"
         )
 
     # ── Poll loop ────────────────────────────────────────────────────────────
@@ -273,6 +285,8 @@ class BountyOrderAlerts(TaskCogBase, name="bounty_order_alerts"):
             if previous is None:
                 if bounty.pool < _MIN_NEW_POOL:
                     continue
+                if not await bonus_ok(self._bonus, self.config, sub["mu_id"], battle, _SIDE_NAMES[key[1]]):
+                    continue  # not stored, so it is announced if the bonus rises later
                 await self._announce(channel, sub, key, battle, bounty, side)
             elif previous[1] is not None and abs(previous[0] - bounty.rate_per_1m) >= _REPOST_RATE_STEP:
                 await self._update(channel, sub, key, battle, bounty, side, previous[1])
@@ -296,6 +310,9 @@ class BountyOrderAlerts(TaskCogBase, name="bounty_order_alerts"):
         lines.append(f"**Order van:** {', '.join(orders)}")
         lines.append(f"**Beloning:** {bounty.rate_per_1m:g} CC per 1M schade")
         lines.append(f"**Pool:** {bounty.pool:,.0f} CC")
+        estimate = await safe_estimate(self._bonus, battle, _SIDE_NAMES[side_key], sub["mu_id"])
+        if estimate is not None:
+            lines.append(f"**Schadebonus MU:** ±{estimate.describe()}")
         pending = bounty.pending_until is not None
         if pending:
             lines.append(f"**Actief over:** <t:{int(bounty.pending_until)}:R>")
@@ -309,8 +326,8 @@ class BountyOrderAlerts(TaskCogBase, name="bounty_order_alerts"):
         )
         embed.set_footer(text="WarEra — order-melding")
 
-        role = await alert_role(channel.guild, self._db, "bounty")
-        return embed, (role.mention if role else None)
+        roles = await alert_roles(channel.guild, self._db, "bounty", bounty.rate_per_1m)
+        return embed, mentions(roles)
 
     async def _announce(self, channel, sub, key, battle, bounty, side) -> None:
         embed, mention = await self._build(channel, sub, key, battle, bounty, side)

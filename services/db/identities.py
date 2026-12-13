@@ -503,20 +503,23 @@ class IdentityLinksMixin:
         in_game_user_id: str,
         code: str,
         created_at: str,
-        expires_at: str,
         country: Optional[str] = None,
     ) -> None:
-        """Store (or replace) the active verification code for a ticket channel."""
+        """Store (or replace) the active verification code for a ticket channel.
+
+        Codes do not expire; they go when the ticket is approved, denied or closed.
+        The ``expires_at`` column is kept (it is NOT NULL) but no longer used.
+        """
         await self._conn.execute(
             "INSERT INTO pending_verification_codes ("
             "channel_id, guild_id, discord_user_id, request_type, in_game_user_id, "
             "code, country, attempts, created_at, expires_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?) "
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, '') "
             "ON CONFLICT(channel_id) DO UPDATE SET "
             "guild_id=excluded.guild_id, discord_user_id=excluded.discord_user_id, "
             "request_type=excluded.request_type, in_game_user_id=excluded.in_game_user_id, "
             "code=excluded.code, country=excluded.country, attempts=0, "
-            "created_at=excluded.created_at, expires_at=excluded.expires_at",
+            "created_at=excluded.created_at",
             (
                 channel_id,
                 guild_id,
@@ -526,7 +529,6 @@ class IdentityLinksMixin:
                 code,
                 country,
                 created_at,
-                expires_at,
             ),
         )
         await self._conn.commit()
