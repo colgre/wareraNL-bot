@@ -209,7 +209,7 @@ CREATE TABLE IF NOT EXISTS pending_verification_codes (
     country         TEXT,            -- claimed country, embassy tickets only
     attempts        INTEGER NOT NULL DEFAULT 0,
     created_at      TEXT NOT NULL,
-    expires_at      TEXT NOT NULL
+    expires_at      TEXT NOT NULL    -- unused: codes no longer expire (always '')
 );
 
 -- seen_articles: deduplication for posted articles

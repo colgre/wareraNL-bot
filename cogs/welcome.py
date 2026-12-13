@@ -46,7 +46,6 @@ _GOV_TITLE_DISPLAY: dict[str, str] = {
 # Verification codes are typed by hand into a company name field, so the
 # alphabet drops visually ambiguous characters (0/O, 1/I/L).
 _VERIFICATION_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
-_VERIFICATION_CODE_TTL_SECONDS = 30 * 60
 
 
 def _generate_verification_code(length: int = 8) -> str:
@@ -393,7 +392,6 @@ async def _start_auto_verification(
     db = await _get_shared_db(client)
     code = _generate_verification_code()
     now = datetime.datetime.now(datetime.timezone.utc)
-    expires_at = now + datetime.timedelta(seconds=_VERIFICATION_CODE_TTL_SECONDS)
     await db.upsert_pending_verification_code(
         channel_id=str(channel.id),
         guild_id=str(channel.guild.id),
@@ -402,37 +400,25 @@ async def _start_auto_verification(
         in_game_user_id=in_game_id,
         code=code,
         created_at=now.isoformat(),
-        expires_at=expires_at.isoformat(),
         country=country,
     )
 
-    minutes = _VERIFICATION_CODE_TTL_SECONDS // 60
     profile_link = f"https://app.warera.io/user/{in_game_id}"
     if request_type == "citizen":
         description = (
-            "Je kan dit verzoek automatisch laten goedkeuren door te bewijzen dat "
-            f"je echt de eigenaar bent van [dit WarEra-profiel]({profile_link}):\n\n"
-            "1. Ga in WarEra naar een van jouw bedrijven (een uitgeschakeld bedrijf "
-            "mag ook) → bedrijfsinstellingen.\n"
-            "2. Verander de naam van dat bedrijf tijdelijk naar exact deze code:\n"
+            f"Bewijs dat [dit WarEra-profiel]({profile_link}) van jou is:\n\n"
+            "1. Verander de naam van een van je bedrijven (uitgeschakeld mag ook) "
+            "tijdelijk naar exact:\n"
             f"```{code}```\n"
-            "3. Klik hieronder op de knop.\n\n"
-            "Je kan de naam hierna gewoon weer terugzetten naar wat het was. "
-            f"Deze code is {minutes} minuten geldig — lukt het niet, dan "
-            "beoordeelt een moderator je verzoek handmatig."
+            "2. Klik hieronder op de knop. Daarna mag je de naam weer terugzetten."
         )
     else:
         description = (
-            "You can get this request approved automatically by proving you "
-            f"actually own [this WarEra profile]({profile_link}):\n\n"
-            "1. Go to one of your companies on WarEra (a disabled one works too) "
-            "→ company settings.\n"
-            "2. Temporarily rename it to exactly this code:\n"
+            f"Prove that [this WarEra profile]({profile_link}) is yours:\n\n"
+            "1. Temporarily rename one of your companies (a disabled one works) "
+            "to exactly:\n"
             f"```{code}```\n"
-            "3. Click the button below.\n\n"
-            "You can rename it back afterwards. "
-            f"This code is valid for {minutes} minutes — if it doesn't work, "
-            "a moderator will review your request manually."
+            "2. Click the button below. You can rename it back afterwards."
         )
     embed = discord.Embed(
         title="⚡ Automatic verification" if request_type != "citizen" else "⚡ Automatische verificatie",
@@ -773,15 +759,13 @@ async def create_verification_channel(
 
     if request_type == "citizen":
         instruction_text = (
-            "Hallo! Je kan dit verzoek automatisch laten goedkeuren — zie het "
-            "bericht hieronder. Lukt dat niet, stuur dan een screenshot van je "
-            "WarEra profiel en wacht op een moderator."
+            "Hallo! Verifieer automatisch met de code hieronder. Lukt dat niet, "
+            "stuur dan een screenshot van je WarEra-profiel en wacht op een moderator."
         )
     elif request_type == "belgian":
         instruction_text = (
-            "Hello! You can get this request approved automatically — see the "
-            "message below. If that doesn't work, send a screenshot of your "
-            "WarEra profile and wait for a moderator."
+            "Hello! Verify automatically with the code below. If that doesn't work, "
+            "send a screenshot of your WarEra profile and wait for a moderator."
         )
     elif request_type == "admin_contact":
         instruction_text = (
@@ -790,15 +774,13 @@ async def create_verification_channel(
         )
     elif request_type == "embassy":
         instruction_text = (
-            "Hello! You can get this request approved automatically — see the "
-            "message below. If that doesn't work, a moderator will review your "
-            "request manually."
+            "Hello! Verify automatically with the code below. If that doesn't work, "
+            "a moderator will review your request manually."
         )
     elif request_type == "foreigner":
         instruction_text = (
-            "Hello! You can get this request approved automatically — see the "
-            "message below. If that doesn't work, send a screenshot of your "
-            "WarEra profile and wait for a moderator."
+            "Hello! Verify automatically with the code below. If that doesn't work, "
+            "send a screenshot of your WarEra profile and wait for a moderator."
         )
     else:
         instruction_text = (
@@ -1589,30 +1571,12 @@ class Welcome(commands.Cog, name="welcome"):
         request_type = row["request_type"]
         is_nl = request_type == "citizen"
 
-        try:
-            expires_at = datetime.datetime.fromisoformat(row["expires_at"])
-            if expires_at.tzinfo is None:
-                expires_at = expires_at.replace(tzinfo=datetime.timezone.utc)
-        except ValueError:
-            expires_at = datetime.datetime.now(datetime.timezone.utc)
-        if datetime.datetime.now(datetime.timezone.utc) > expires_at:
-            await db.delete_pending_verification_code(str(channel.id))
-            msg = (
-                "⏰ Deze verificatiecode is verlopen. Vraag een moderator om je "
-                "verzoek handmatig te controleren."
-                if is_nl else
-                "⏰ This verification code has expired. Ask a moderator to review "
-                "your request manually."
-            )
-            await interaction.followup.send(msg, ephemeral=True)
-            return
-
         attempts = await db.increment_verification_attempts(str(channel.id))
         if attempts > 20:
             msg = (
-                "Te veel pogingen. Wacht even of vraag een moderator om hulp."
+                "Te veel pogingen. Vraag een moderator om hulp."
                 if is_nl else
-                "Too many attempts. Wait a moment or ask a moderator for help."
+                "Too many attempts. Ask a moderator for help."
             )
             await interaction.followup.send(msg, ephemeral=True)
             return
