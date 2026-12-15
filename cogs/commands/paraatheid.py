@@ -11,7 +11,6 @@ from __future__ import annotations
 import logging
 import time as _t
 from datetime import datetime as _dt
-from datetime import timezone as _tz
 
 import discord
 from discord import app_commands
@@ -25,8 +24,10 @@ from cogs.commands._base import (
     strip_division_prefix,
 )
 from cogs.tasks.war_guild_divisions import DIVISION_MUS
+from services.citizen_cache import CitizenCache
 from services.country_utils import country_id as cid_of
 from services.country_utils import find_country
+from services.readiness_card import card_fields, pill_state
 
 logger = logging.getLogger("discord_bot")
 
@@ -94,8 +95,8 @@ class ParaatheadCog(CommandCogBase, name="paraatheid"):
     # Caller MU resolution (no-args default)                              #
     # ------------------------------------------------------------------ #
 
-    async def _resolve_caller_mu(self, ctx: Context) -> str | None:
-        """Resolve the invoking Discord user's current MU name, if known.
+    async def _resolve_caller_id(self, ctx: Context) -> str | None:
+        """Resolve the invoking Discord user's in-game user_id, if known.
 
         Two tiers to find the citizen's in-game user_id:
           1. By *name* — Discord display name, minus any "[Dx] " war-guild
@@ -115,16 +116,7 @@ class ParaatheadCog(CommandCogBase, name="paraatheid"):
              the command in another used to resolve to nothing at all before
              tier 1 was added.
 
-        Once a user_id is found, this mirrors the two-tier MU lookup
-        ``cogs/tasks/war_sync.py`` already uses for Discord role assignment:
-        ``citizen_mu_membership`` (kept fresh by the Dutch-MU scan) first,
-        then ``citizen_levels.mu_id``/``mu_name`` (kept fresh by the hourly
-        citizen refresh for every country) as a fallback — the latter also
-        covers non-Dutch MUs, which the scan doesn't track.
-
-        Returns None (never raises) so callers can fall back to the old
-        per-player behaviour when no citizen can be found, or they aren't
-        currently in any MU.
+        Returns None (never raises) when no citizen can be found.
         """
         user_id: str | None = None
         name = strip_division_prefix(ctx.author.display_name).strip()
@@ -145,6 +137,17 @@ class ParaatheadCog(CommandCogBase, name="paraatheid"):
                 link = None
             user_id = (link or {}).get("in_game_user_id")
 
+        return user_id
+
+    async def _resolve_caller_mu(self, user_id: str | None) -> str | None:
+        """The MU name of *user_id*, or None when unknown or not in a MU.
+
+        Mirrors the two-tier lookup ``cogs/tasks/war_sync.py`` uses for Discord
+        role assignment: ``citizen_mu_membership`` (kept fresh by the Dutch-MU
+        scan) first, then ``citizen_levels.mu_id``/``mu_name`` (kept fresh by
+        the hourly citizen refresh for every country), which also covers
+        non-Dutch MUs.
+        """
         if not user_id:
             return None
 
@@ -160,6 +163,21 @@ class ParaatheadCog(CommandCogBase, name="paraatheid"):
         except Exception:
             mu_row = None
         return mu_row[1] if mu_row else None
+
+    # ------------------------------------------------------------------ #
+    # Live player data                                                     #
+    # ------------------------------------------------------------------ #
+
+    async def _fetch_live(self, procedure: str, user_id: str) -> dict | None:
+        """One unwrapped per-user API result, or None when unavailable."""
+        if not self._client:
+            return None
+        try:
+            data = (await self._client.batch_get(procedure, [{"userId": user_id}]))[0]
+        except Exception:
+            logger.warning("paraatheid: %s failed for %s", procedure, user_id, exc_info=True)
+            return None
+        return data if isinstance(data, dict) else None
 
     # ------------------------------------------------------------------ #
     # Autocomplete helpers                                                 #
@@ -233,10 +251,12 @@ class ParaatheadCog(CommandCogBase, name="paraatheid"):
             await ctx.send("Database niet geïnitialiseerd.")
             return
 
+        caller_id: str | None = None
         if speler is None and land is None and mu is None and nl_mus is None and divisie is None:
-            mu = await self._resolve_caller_mu(ctx)
+            caller_id = await self._resolve_caller_id(ctx)
+            mu = await self._resolve_caller_mu(caller_id)
             if mu is None:
-                speler = strip_division_prefix(ctx.author.display_name)
+                speler = caller_id or strip_division_prefix(ctx.author.display_name)
 
         provided = sum(x is not None for x in (land, speler, mu, divisie)) + int(
             nl_mus is not None
@@ -262,6 +282,29 @@ class ParaatheadCog(CommandCogBase, name="paraatheid"):
             if not results:
                 await ctx.send(f"Geen speler gevonden voor `{speler}`.")
                 return
+            # A search can also match longer names; an exact name or ID wins.
+            exact = next(
+                (
+                    r for r in results
+                    if speler.lower() in (r["user_id"], r["citizen_name"].lower())
+                ),
+                None,
+            )
+            if exact:
+                results = [exact]
+            live = (
+                await self._fetch_live("/user.getUserById", results[0]["user_id"])
+                if len(results) == 1 else None
+            )
+            if live:
+                # The stored mode and reset date lag behind the hourly refresh.
+                cache = CitizenCache
+                player = results[0]
+                player["skill_mode"] = cache._extract_skill_mode(live) or player["skill_mode"]
+                reset_at = cache._extract_last_skills_reset_at(live)
+                if reset_at:
+                    days = (_t.time() - _dt.fromisoformat(reset_at.replace("Z", "+00:00")).timestamp()) / 86400
+                    player["days_ago"], player["can_reset"] = days, days >= 7
             country_list_p = await self._fetch_country_list(ctx)
             cid_to_name: dict[str, str] = {}
             if country_list_p:
@@ -296,49 +339,28 @@ class ParaatheadCog(CommandCogBase, name="paraatheid"):
                         f"Cooldown: {cd_str}"
                     )
             embed = discord.Embed(
-                title=f"Paraatheid — {speler}",
+                title=f"Paraatheid — {results[0]['citizen_name'] if len(results) == 1 else speler}",
                 description="\n\n".join(lines_p),
                 colour=colour,
             )
-            # Pill buff/debuff status via live API (only if exactly one player found)
-            if len(results) == 1 and self._client:
-                try:
-                    user_data = await self._client.get(
-                        "/user.getUserLite",
-                        params={"userId": results[0]["user_id"]},
-                    )
-                    buffs = (user_data or {}).get("buffs") or {}
-                    buff_codes: list = buffs.get("buffCodes") or []
-                    buff_end_at: str | None = buffs.get("buffEndAt")
-                    now_ts = _t.time()
-                    if "cocain" in buff_codes and buff_end_at:
-                        try:
-                            from datetime import datetime as _dt
-                            from datetime import timezone as _tz
-                            end_ts = _dt.fromisoformat(buff_end_at.replace("Z", "+00:00")).timestamp()
-                            secs_left = max(0.0, end_ts - now_ts)
-                            pill_val = f"� In buff — nog {_fmt_hm(secs_left)}"
-                        except Exception:
-                            pill_val = "💊 In buff"
-                    else:
-                        debuff_duration = 15.5 * 3600
-                        if buff_end_at:
-                            try:
-                                from datetime import datetime as _dt
-                                from datetime import timezone as _tz
-                                end_ts = _dt.fromisoformat(buff_end_at.replace("Z", "+00:00")).timestamp()
-                                debuff_left = max(0.0, end_ts + debuff_duration - now_ts)
-                                if debuff_left > 0:
-                                    pill_val = f"🤢 In debuff — nog {_fmt_hm(debuff_left)}"
-                                else:
-                                    pill_val = "⬜ Geen actieve pil"
-                            except Exception:
-                                pill_val = "⬜ Geen actieve pil"
-                        else:
-                            pill_val = "⬜ Geen actieve pil"
-                    embed.add_field(name="💊 Pill status", value=pill_val, inline=False)
-                except Exception:
-                    pass
+            # Live pill status (only when exactly one player was found)
+            if live:
+                state, end_ts = pill_state(live.get("buffs"), _t.time())
+                if state == "buff":
+                    pill_val = f"💊 In buff — nog {_fmt_hm(end_ts - _t.time())}"
+                elif state == "debuff":
+                    pill_val = f"🤢 In debuff — nog {_fmt_hm(end_ts - _t.time())}"
+                else:
+                    pill_val = "⬜ Geen actieve pil"
+                embed.add_field(name="💊 Pill status", value=pill_val, inline=False)
+            if live:
+                equipment = await self._fetch_live("/inventory.fetchCurrentEquipment", results[0]["user_id"])
+                for name_f, value_f, inline_f in card_fields(live, equipment):
+                    embed.add_field(name=name_f, value=value_f, inline=inline_f)
+                embed.set_footer(
+                    text="Health en hunger: laatst bekende stand volgens de API, "
+                    "herstel sindsdien is niet altijd meegerekend."
+                )
             await ctx.send(embed=embed)
             return
 

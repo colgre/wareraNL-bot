@@ -7,6 +7,7 @@ from typing import Any
 
 from services.api_client import APIClient
 from services.db import Database
+from services.readiness_card import DEBUFF_SECONDS, pill_state
 
 logger = logging.getLogger("discord_bot")
 
@@ -297,7 +298,6 @@ class CitizenCache:
         now = datetime.now(timezone.utc)
         now_ts = now.timestamp()
         now_utc_str = now.isoformat()
-        debuff_duration = 15.5 * 3600  # seconds
         players: list[dict] = []
         tracking_rows: list[tuple] = []
         no_pill_entries: list[tuple[int, str]] = []  # (player_list_index, user_id)
@@ -336,30 +336,8 @@ class CitizenCache:
                 hunger_max = _hu.get("total")
 
             # Pill / debuff status
-            buffs = obj.get("buffs") or {}
-            buff_codes = buffs.get("buffCodes") or []
-            buff_end_at = buffs.get("buffEndAt")
-            pill_expires_ts: float | None = None
-            if "cocain" in buff_codes:
-                pill_icon = "🟢"
-                if buff_end_at:
-                    try:
-                        pill_expires_ts = datetime.fromisoformat(buff_end_at.replace("Z", "+00:00")).timestamp()
-                    except Exception:
-                        pass
-            elif buff_end_at:
-                try:
-                    end_ts = datetime.fromisoformat(buff_end_at.replace("Z", "+00:00")).timestamp()
-                    debuff_end = end_ts + debuff_duration
-                    if debuff_end > now_ts:
-                        pill_icon = "🔴"
-                        pill_expires_ts = debuff_end
-                    else:
-                        pill_icon = "⚪"
-                except Exception:
-                    pill_icon = "⚪"
-            else:
-                pill_icon = "⚪"
+            state, pill_expires_ts = pill_state(obj.get("buffs"), now_ts)
+            pill_icon = {"buff": "🟢", "debuff": "🔴"}.get(state, "⚪")
 
             if pill_icon == "⚪":
                 no_pill_entries.append((len(players), uid))
@@ -379,13 +357,13 @@ class CitizenCache:
                     "is_active": is_active,
                 }
             )
-            # Build tracking row (uses raw buff_end_at from API)
+            # Tracking stores when the buff ended; during the comedown that is
+            # derived from when the comedown ends.
             exp: int | None = None
-            if buff_end_at:
-                try:
-                    exp = int(datetime.fromisoformat(buff_end_at.replace("Z", "+00:00")).timestamp())
-                except Exception:
-                    pass
+            if state == "buff":
+                exp = int(pill_expires_ts)
+            elif state == "debuff":
+                exp = int(pill_expires_ts - DEBUFF_SECONDS)
             tracking_rows.append((uid, "", exp, now_utc_str))
 
         # DB fallback: live API may not return buffEndAt once the buff has expired.
@@ -396,9 +374,9 @@ class CitizenCache:
                 tracking_map = await self._db.get_pill_tracking_bulk(check_uids)
                 for player_idx, uid in no_pill_entries:
                     exp_db = tracking_map.get(uid)
-                    if exp_db is not None and exp_db < now_ts and exp_db + debuff_duration > now_ts:
+                    if exp_db is not None and exp_db < now_ts and exp_db + DEBUFF_SECONDS > now_ts:
                         players[player_idx]["pill_icon"] = "🔴"
-                        players[player_idx]["pill_expires_ts"] = float(exp_db) + debuff_duration
+                        players[player_idx]["pill_expires_ts"] = float(exp_db) + DEBUFF_SECONDS
             except Exception:
                 logger.warning("fetch_mu_players_live: DB debuff fallback failed")
 
