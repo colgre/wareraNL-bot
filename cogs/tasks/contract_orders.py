@@ -17,7 +17,7 @@ comes from the ``mercenary_contracts`` table, filled by the website's tracker
 (``rijksoverheid_web/app/services/mercenary_tracker.py``); without the tracker
 every auction is announced.  An auction skipped this way is still announced if
 it is open when the MU's contract is done.  The same goes for a side where the MU
-gets less damage bonus than ``min_damage_bonus_percent`` (default 50, see
+gets less damage bonus than the channel asked for (``min_schadebonus``, default 50, see
 ``services/damage_bonus.py``).
 """
 
@@ -27,6 +27,7 @@ import json
 import logging
 import time
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 import discord
 from discord import app_commands
@@ -38,6 +39,7 @@ from services.damage_bonus import (
     DamageBonusEstimator,
     bonus_ok,
     bonus_requirement,
+    min_bonus,
     safe_estimate,
 )
 from services.order_alerts import (
@@ -119,6 +121,8 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
         guild_only=True,
     )
 
+    _tables_ready = False
+
     def __init__(self, bot) -> None:
         self.bot = bot
         self._names = NameCache()
@@ -139,6 +143,7 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
     @app_commands.describe(
         land_order="Melden als Nederland een order op die kant heeft",
         mu_order="Melden als jullie MU een order op die kant heeft",
+        min_schadebonus="Minimale schadebonus van de MU in % (standaard 50, 0 = altijd melden)",
         min_contract="Minimale contractvergoeding in CC per 1M schade (minimaal 50)",
     )
     @app_commands.autocomplete(min_contract=contract_rate_suggestions)
@@ -148,6 +153,7 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
         land_order: bool,
         mu_order: bool,
         min_contract: app_commands.Range[float, MIN_CONTRACT_RATE, 100000.0],
+        min_schadebonus: Optional[app_commands.Range[float, 0.0, 300.0]] = None,
     ) -> None:
         await interaction.response.defer(ephemeral=True)
         if not (land_order or mu_order):
@@ -168,10 +174,11 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
         await self._db.upsert_contract_order_sub(
             str(interaction.channel_id), str(interaction.guild_id), mu_id, mu_name,
             land_order, mu_order, float(min_contract), str(interaction.user.id),
+            min_bonus=min_schadebonus,
         )
         roles = await alert_roles(interaction.guild, self._db, "contract", float(min_contract))
         await interaction.followup.send(
-            f"✅ Ingesteld voor **{mu_name}**.\n{self._describe(land_order, mu_order, min_contract)}\n"
+            f"✅ Ingesteld voor **{mu_name}**.\n{self._describe(land_order, mu_order, min_contract, min_schadebonus)}\n"
             + (
                 "Ik ping de Contract-rollen tot en met de hoogte van het contract; leden kiezen zelf "
                 "vanaf welke waarde met de knoppen in het meldingen-kanaal."
@@ -194,7 +201,7 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
             return
         s = subs[0]
         await interaction.response.send_message(
-            f"**{s['mu_name']}**\n{self._describe(s['country_order'], s['mu_order'], s['min_per_1m'])}",
+            f"**{s['mu_name']}**\n{self._describe(s['country_order'], s['mu_order'], s['min_per_1m'], s['min_bonus'])}",
             ephemeral=True,
         )
 
@@ -207,12 +214,14 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
         await self._clear_posts(interaction.channel)
         await interaction.followup.send("✅ Contractmelding uitgezet.", ephemeral=True)
 
-    def _describe(self, country_order: bool, mu_order: bool, min_contract: float) -> str:
+    def _describe(
+        self, country_order: bool, mu_order: bool, min_contract: float, needed_bonus: float | None
+    ) -> str:
         return (
             f"Melding bij een contract van minimaal **{max(min_contract, MIN_CONTRACT_RATE):g} CC per 1M** voor een kant "
             f"waar {describe_order_sources(country_order, mu_order)} een order heeft.\n"
             "Geen nieuwe meldingen zolang de MU zelf nog een contract moet afmaken."
-            f"{bonus_requirement(self.config)}"
+            f"{bonus_requirement(min_bonus(self.config, needed_bonus))}"
         )
 
     # ── Poll loop ────────────────────────────────────────────────────────────
@@ -229,7 +238,6 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
     @poll.before_loop
     async def _before_poll(self) -> None:
         await self._wait_for_services()
-        await self._db.ensure_contract_order_tables()
 
     async def _fetch_auctions(self) -> list[dict] | None:
         """All active auctions, or None if any page failed (so nothing is removed)."""
@@ -312,6 +320,11 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
         return {mu for mu, battles in open_contracts.items() if battles & active_battle_ids}
 
     async def _run_poll(self) -> None:
+        # Here rather than in before_loop: an error there (the database is often
+        # locked right after start-up) would end the loop for good, unlogged.
+        if not self._tables_ready:
+            await self._db.ensure_contract_order_tables()
+            self._tables_ready = True
         subs = await self._db.get_contract_order_subs()
         if not subs:
             return
@@ -356,7 +369,7 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
                 # Neither case is stored, so the contract is announced once the
                 # MU is free / the bonus is high enough.
                 if not busy and await bonus_ok(
-                    self._bonus, self.config, sub["mu_id"], battle,
+                    self._bonus, min_bonus(self.config, sub["min_bonus"]), sub["mu_id"], battle,
                     str(auction.get("forCountrySide") or ""),
                 ):
                     await self._announce(

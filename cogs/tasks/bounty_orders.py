@@ -11,7 +11,7 @@ Like the main bounty alerts (``cogs/tasks/bounty.py``) it announces a bounty
 once, edits the message when the rate changes (no second ping), and removes it
 (un-pinging first) when the bounty runs out or the battle ends.  It does not
 announce new bounties whose pool is under 100 CC, nor on a side where the MU gets
-less damage bonus than ``min_damage_bonus_percent`` (default 50, see
+less damage bonus than the channel asked for (``min_schadebonus``, default 50, see
 ``services/damage_bonus.py``).
 
 Battle sides carry ``countryOrders`` / ``muOrders`` (id lists) and
@@ -27,6 +27,7 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Optional
 
 import discord
 from discord import app_commands
@@ -38,6 +39,7 @@ from services.damage_bonus import (
     DamageBonusEstimator,
     bonus_ok,
     bonus_requirement,
+    min_bonus,
     safe_estimate,
 )
 from services.order_alerts import (
@@ -129,6 +131,8 @@ class BountyOrderAlerts(TaskCogBase, name="bounty_order_alerts"):
         guild_only=True,
     )
 
+    _tables_ready = False
+
     def __init__(self, bot) -> None:
         self.bot = bot
         self._names = NameCache()
@@ -149,6 +153,7 @@ class BountyOrderAlerts(TaskCogBase, name="bounty_order_alerts"):
     @app_commands.describe(
         land_order="Melden als Nederland een order op die kant heeft",
         mu_order="Melden als jullie MU een order op die kant heeft",
+        min_schadebonus="Minimale schadebonus van de MU in % (standaard 50, 0 = altijd melden)",
         min_bounty="Minimale bounty in CC per 1M schade (bijv. 50)",
     )
     @app_commands.autocomplete(min_bounty=rate_suggestions)
@@ -158,6 +163,7 @@ class BountyOrderAlerts(TaskCogBase, name="bounty_order_alerts"):
         land_order: bool,
         mu_order: bool,
         min_bounty: app_commands.Range[float, 0.01, 100000.0],
+        min_schadebonus: Optional[app_commands.Range[float, 0.0, 300.0]] = None,
     ) -> None:
         await interaction.response.defer(ephemeral=True)
         if not (land_order or mu_order):
@@ -178,10 +184,11 @@ class BountyOrderAlerts(TaskCogBase, name="bounty_order_alerts"):
         await self._db.upsert_bounty_order_sub(
             str(interaction.channel_id), str(interaction.guild_id), mu_id, mu_name,
             land_order, mu_order, float(min_bounty), str(interaction.user.id),
+            min_bonus=min_schadebonus,
         )
         roles = await alert_roles(interaction.guild, self._db, "bounty", float(min_bounty))
         await interaction.followup.send(
-            f"✅ Ingesteld voor **{mu_name}**.\n{self._describe(land_order, mu_order, min_bounty)}\n"
+            f"✅ Ingesteld voor **{mu_name}**.\n{self._describe(land_order, mu_order, min_bounty, min_schadebonus)}\n"
             + (
                 "Ik ping de Bounty-rollen tot en met de hoogte van de bounty; leden kiezen zelf "
                 "vanaf welke waarde met de knoppen in het meldingen-kanaal."
@@ -204,7 +211,7 @@ class BountyOrderAlerts(TaskCogBase, name="bounty_order_alerts"):
             return
         s = subs[0]
         await interaction.response.send_message(
-            f"**{s['mu_name']}**\n{self._describe(s['country_order'], s['mu_order'], s['min_per_1m'])}",
+            f"**{s['mu_name']}**\n{self._describe(s['country_order'], s['mu_order'], s['min_per_1m'], s['min_bonus'])}",
             ephemeral=True,
         )
 
@@ -217,11 +224,13 @@ class BountyOrderAlerts(TaskCogBase, name="bounty_order_alerts"):
         await self._clear_posts(interaction.channel)
         await interaction.followup.send("✅ Bountymelding uitgezet.", ephemeral=True)
 
-    def _describe(self, country_order: bool, mu_order: bool, min_bounty: float) -> str:
+    def _describe(
+        self, country_order: bool, mu_order: bool, min_bounty: float, needed_bonus: float | None
+    ) -> str:
         return (
             f"Melding bij een bounty van minimaal **{min_bounty:g} CC per 1M** op een kant "
             f"waar {describe_order_sources(country_order, mu_order)} een order heeft."
-            f"{bonus_requirement(self.config)}"
+            f"{bonus_requirement(min_bonus(self.config, needed_bonus))}"
         )
 
     # ── Poll loop ────────────────────────────────────────────────────────────
@@ -238,9 +247,13 @@ class BountyOrderAlerts(TaskCogBase, name="bounty_order_alerts"):
     @poll.before_loop
     async def _before_poll(self) -> None:
         await self._wait_for_services()
-        await self._db.ensure_bounty_order_tables()
 
     async def _run_poll(self) -> None:
+        # Here rather than in before_loop: an error there (the database is often
+        # locked right after start-up) would end the loop for good, unlogged.
+        if not self._tables_ready:
+            await self._db.ensure_bounty_order_tables()
+            self._tables_ready = True
         subs = await self._db.get_bounty_order_subs()
         if not subs:
             return
@@ -285,7 +298,7 @@ class BountyOrderAlerts(TaskCogBase, name="bounty_order_alerts"):
             if previous is None:
                 if bounty.pool < _MIN_NEW_POOL:
                     continue
-                if not await bonus_ok(self._bonus, self.config, sub["mu_id"], battle, _SIDE_NAMES[key[1]]):
+                if not await bonus_ok(self._bonus, min_bonus(self.config, sub["min_bonus"]), sub["mu_id"], battle, _SIDE_NAMES[key[1]]):
                     continue  # not stored, so it is announced if the bonus rises later
                 await self._announce(channel, sub, key, battle, bounty, side)
             elif previous[1] is not None and abs(previous[0] - bounty.rate_per_1m) >= _REPOST_RATE_STEP:

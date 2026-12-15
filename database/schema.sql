@@ -1260,6 +1260,7 @@ CREATE TABLE IF NOT EXISTS bounty_order_subs (
     country_order INTEGER NOT NULL DEFAULT 0,
     mu_order      INTEGER NOT NULL DEFAULT 0,
     min_per_1m    REAL NOT NULL,
+    min_bonus     REAL,            -- needed MU damage bonus %, NULL = default
     created_by    TEXT,
     created_at    TEXT NOT NULL
 );
@@ -1289,6 +1290,7 @@ CREATE TABLE IF NOT EXISTS contract_order_subs (
     country_order INTEGER NOT NULL DEFAULT 0,
     mu_order      INTEGER NOT NULL DEFAULT 0,
     min_per_1m    REAL NOT NULL,
+    min_bonus     REAL,            -- needed MU damage bonus %, NULL = default
     created_by    TEXT,
     created_at    TEXT NOT NULL
 );

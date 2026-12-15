@@ -1642,8 +1642,8 @@ class Welcome(commands.Cog, name="welcome"):
 
         if request_type in {"citizen", "belgian", "foreigner"}:
             if request_type in {"citizen", "belgian"}:
-                # The Netherlands owns Nigeria, so Nigerians may be citizens too.
-                target_name = "Nederland of Nigeria" if is_nl else "Belgium"
+                # Nigerians and Luxembourgers may be citizens too.
+                target_name = "Nederland, Nigeria of Luxemburg" if is_nl else "Belgium"
                 if is_nl:
                     allowed_country_ids = citizen_country_ids(self.config)
                 else:

@@ -1,4 +1,4 @@
-# Builder "Check" mode (test)
+# Builder "History" mode (test), formerly "Check"
 
 Status: **experiment**, added 2026-12-13. It sits next to Builder / Tournament / Current damage as a mode marked TEST.
 

@@ -5,11 +5,15 @@ closed to API keys, so it is rebuilt here from endpoints that are open.  All
 parts are added up, which matches what the game shows:
 
 * patriotic bonus: fighting for your own country (20%, federation -5, plutocracy -10)
-* country order: an order from your own country on that side (5/10/15%)
+* country order: an order from your own country on that side, whoever the side
+  belongs to (5/10/15%)
 * MU order: an order from the MU itself (5/10/15%)
 * MU headquarters: its level, only while the upgrade is active
-* alliance bonus: fighting for another member of your alliance (10%, federation +5)
-* defensive pact with the country you fight for
+* alliance bonus: fighting for another member of your alliance.  It depends on
+  the alliance's share of world core development (see ``_ALLIANCE_*``), plus 5
+  for a federation
+* defensive pact with the country you fight for, unless the alliance bonus
+  already applies (the game does not show both)
 * sworn enemy: the other side is your country's sworn enemy
 * bunker (defender) / military base (attacker) in the region of that side:
   full for citizens of that country, half for its alliance members, else none
@@ -39,13 +43,18 @@ DEFAULT_MIN_BONUS = 50.0  # percent
 # Game defaults, used when the game config cannot be read.
 _DEFAULTS = {
     "patrioticBonusPercent": 20,
-    "allianceDamagesBonusPercent": 10,
     "enemyDamagesBonusPercent": 10,
     "countryOrderBonusPercent": 10,
     "muOrderBonusPercent": 10,
 }
 # Order priority -> share of the medium order bonus (5 / 10 / 15 %).
 _PRIORITY = {"low": 0.5, "medium": 1.0, "high": 1.5}
+# Alliance bonus by share of world core development, in force since 2026-09-01.
+# Not in the game config; these come from the game's web app (battleBonus).
+_ALLIANCE_PEAK = 20.0       # percent, up to the plateau
+_ALLIANCE_PLATEAU = 10.0    # share of world development, percent
+_ALLIANCE_SLOPE = 4.0       # lost per point of share above the plateau
+_ALLIANCE_FLOOR = -20.0
 # Government form -> (patriotic delta, alliance delta).
 _GOVERNMENT = {
     "federation": (-5, 5),
@@ -56,6 +65,13 @@ _TTL_CONFIG = 3600
 _TTL_SLOW = 600     # countries, alliances, diplomacy, MUs
 _TTL_UPGRADE = 300  # bunkers, bases, headquarters
 _TTL_ORDERS = 60
+
+
+def alliance_bonus(core_development: float, world_development: float) -> float:
+    """The alliance damage bonus (percent) before government adjustments."""
+    share = core_development / world_development * 100
+    above = max(0.0, share - _ALLIANCE_PLATEAU)
+    return max(_ALLIANCE_FLOOR, round(_ALLIANCE_PEAK - _ALLIANCE_SLOPE * above, 2))
 
 
 @dataclass
@@ -115,18 +131,18 @@ class DamageBonusEstimator:
         )
         return data if isinstance(data, dict) else {}
 
-    async def _alliance_members(self, alliance_id: str | None) -> dict[str, bool]:
-        """``{country_id: suspended}`` for an alliance."""
+    async def _alliance(self, alliance_id: str | None) -> dict | None:
+        """The alliance, ``{}`` without one, None when it could not be read."""
         if not alliance_id:
             return {}
         data = await self._fetch(
             ("alliance", alliance_id), _TTL_SLOW, "/alliance.getById", {"allianceId": alliance_id}
         )
-        members = data.get("memberCountries") if isinstance(data, dict) else None
-        return {
-            str(m.get("country")): bool(m.get("suspended"))
-            for m in members or [] if isinstance(m, dict)
-        }
+        return data if isinstance(data, dict) else None
+
+    async def _world_development(self) -> float | None:
+        data = await self._fetch(("world",), _TTL_SLOW, "/gameStat.getWorldDevelopment", None)
+        return float(data) if isinstance(data, (int, float)) and data > 0 else None
 
     async def _mu_country(self, mu_id: str) -> str | None:
         data = await self._fetch(("mu", mu_id), _TTL_SLOW, "/mu.getById", {"muId": mu_id})
@@ -179,7 +195,7 @@ class DamageBonusEstimator:
         parts: dict[str, float] = {}
 
         # Orders: only looked up when the side lists an order from us at all.
-        wants_country = own_side and viewer in (side.get("countryOrders") or [])
+        wants_country = viewer in (side.get("countryOrders") or [])
         wants_mu = mu_id in (side.get("muOrders") or [])
         if wants_country or wants_mu:
             orders = await self._orders(battle_id, side_name)
@@ -204,7 +220,13 @@ class DamageBonusEstimator:
         if own_side:
             parts["patriottisch"] = max(0.0, cfg["patrioticBonusPercent"] + patriotic_delta)
 
-        members = await self._alliance_members(home.get("allianceId"))
+        alliance = await self._alliance(home.get("allianceId"))
+        if alliance is None:
+            return None
+        members = {
+            str(m.get("country")): bool(m.get("suspended"))
+            for m in alliance.get("memberCountries") or [] if isinstance(m, dict)
+        }
         in_alliance = (
             not own_side
             and side_country in members
@@ -212,10 +234,14 @@ class DamageBonusEstimator:
             and not members.get(viewer, True)
         )
         if in_alliance:
-            parts["alliantie"] = max(0.0, cfg["allianceDamagesBonusPercent"] + alliance_delta)
+            world = await self._world_development()
+            core = alliance.get("coreDevelopment")
+            if world is None or core is None:
+                return None
+            parts["alliantie"] = round(alliance_bonus(float(core), world) + alliance_delta, 2)
 
         diplomacy = await self._diplomacy(viewer)
-        if not own_side:
+        if not own_side and not in_alliance:
             for pact in diplomacy.get("defensivePacts") or []:
                 if isinstance(pact, dict) and str(pact.get("partner")) == side_country:
                     parts["pact"] = float(pact.get("bonusPercent") or 0)
@@ -239,8 +265,14 @@ class DamageBonusEstimator:
         return BonusEstimate(round(sum(parts.values()), 2), parts)
 
 
-def min_bonus(config) -> float:
-    """The bonus (percent) an MU needs on a side to be pinged; 0 turns the check off."""
+def min_bonus(config, chosen: float | None = None) -> float:
+    """The bonus (percent) an MU needs on a side to be pinged; 0 turns the check off.
+
+    *chosen* is what the channel set up; without it the config value
+    ``min_damage_bonus_percent`` applies (default 50).
+    """
+    if chosen is not None:
+        return float(chosen)
     try:
         return float(config.get("min_damage_bonus_percent", DEFAULT_MIN_BONUS))
     except (TypeError, ValueError):
@@ -259,14 +291,13 @@ async def safe_estimate(
 
 
 async def bonus_ok(
-    estimator: DamageBonusEstimator, config, mu_id: str, battle: dict, side_name: str
+    estimator: DamageBonusEstimator, needed: float, mu_id: str, battle: dict, side_name: str
 ) -> bool:
     """Whether *mu_id* gets enough damage bonus on *side_name* to be worth a ping.
 
     Errs on the side of pinging: when the bonus cannot be worked out (API
     trouble) the alert goes out as before.
     """
-    needed = min_bonus(config)
     if needed <= 0:
         return True
     estimate = await safe_estimate(estimator, battle, side_name, mu_id)
@@ -280,9 +311,8 @@ async def bonus_ok(
     return True
 
 
-def bonus_requirement(config) -> str:
+def bonus_requirement(needed: float) -> str:
     """Sentence for the ``status`` text of the alerts; empty when the check is off."""
-    needed = min_bonus(config)
     if needed <= 0:
         return ""
     return f"\nAlleen als de MU daar minstens **{needed:g}% schadebonus** heeft."

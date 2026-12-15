@@ -14,6 +14,7 @@ _DDL = (
     country_order INTEGER NOT NULL DEFAULT 0,
     mu_order      INTEGER NOT NULL DEFAULT 0,
     min_per_1m    REAL NOT NULL,
+    min_bonus     REAL,
     created_by    TEXT,
     created_at    TEXT NOT NULL
 );""",
@@ -35,6 +36,11 @@ class ContractOrderAlertsMixin:
         """Create the tables if missing (same DDL as database/schema.sql)."""
         for ddl in _DDL:
             await self._conn.execute(ddl)
+        # min_bonus came later; NULL means the default threshold.
+        async with self._conn.execute("PRAGMA table_info(contract_order_subs)") as cur:
+            columns = {row[1] for row in await cur.fetchall()}
+        if "min_bonus" not in columns:
+            await self._conn.execute("ALTER TABLE contract_order_subs ADD COLUMN min_bonus REAL")
         await self._conn.commit()
 
     async def upsert_contract_order_sub(
@@ -47,13 +53,14 @@ class ContractOrderAlertsMixin:
         mu_order: bool,
         min_per_1m: float,
         created_by: str | None,
+        min_bonus: float | None = None,
     ) -> None:
         await self._conn.execute(
             """
             INSERT INTO contract_order_subs
                 (channel_id, guild_id, mu_id, mu_name, country_order, mu_order,
-                 min_per_1m, created_by, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 min_per_1m, min_bonus, created_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(channel_id) DO UPDATE SET
                 guild_id      = excluded.guild_id,
                 mu_id         = excluded.mu_id,
@@ -61,18 +68,20 @@ class ContractOrderAlertsMixin:
                 country_order = excluded.country_order,
                 mu_order      = excluded.mu_order,
                 min_per_1m    = excluded.min_per_1m,
+                min_bonus     = excluded.min_bonus,
                 created_by    = excluded.created_by
             """,
             (
                 channel_id, guild_id, mu_id, mu_name, int(country_order), int(mu_order),
-                min_per_1m, created_by, datetime.now(timezone.utc).isoformat(),
+                min_per_1m, min_bonus, created_by, datetime.now(timezone.utc).isoformat(),
             ),
         )
         await self._conn.commit()
 
     async def get_contract_order_subs(self, channel_id: str | None = None) -> list[dict]:
         sql = (
-            "SELECT channel_id, guild_id, mu_id, mu_name, country_order, mu_order, min_per_1m"
+            "SELECT channel_id, guild_id, mu_id, mu_name, country_order, mu_order, min_per_1m,"
+            " min_bonus"
             " FROM contract_order_subs"
         )
         args: tuple = ()
@@ -85,6 +94,7 @@ class ContractOrderAlertsMixin:
                 rows.append({
                     "channel_id": r[0], "guild_id": r[1], "mu_id": r[2], "mu_name": r[3],
                     "country_order": bool(r[4]), "mu_order": bool(r[5]), "min_per_1m": float(r[6]),
+                    "min_bonus": None if r[7] is None else float(r[7]),
                 })
         return rows
 
