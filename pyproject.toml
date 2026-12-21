@@ -26,7 +26,6 @@ website = [
     "authlib",
     "jinja2",
     "python-multipart",
-    "ortools",
 ]
 
 [tool.setuptools.packages.find]

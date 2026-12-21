@@ -15,7 +15,9 @@ edited when its rate or payout changes (no second ping), and removed
 Nothing new is announced to an MU that still has a contract to finish.  That
 comes from the ``mercenary_contracts`` table, filled by the website's tracker
 (``rijksoverheid_web/app/services/mercenary_tracker.py``); without the tracker
-every auction is announced.  An auction skipped this way is still announced if
+every auction is announced.  A contract on which the MU has dealt no damage for
+``_IDLE_RELEASE_MINUTES`` no longer counts (the game gives no way to see that a
+contract was cancelled).  An auction skipped this way is still announced if
 it is open when the MU's contract is done.  The same goes for a side where the MU
 gets less damage bonus than the channel asked for (``min_schadebonus``, default 50, see
 ``services/damage_bonus.py``).
@@ -63,6 +65,7 @@ _PAGE_LIMIT = 50
 _MAX_PAGES = 10
 _MAX_BATTLE_LOOKUPS = 20     # battle.getById calls per poll for auctions on unlisted battles
 _TRACKER_ALIVE_MINUTES = 30  # older contract data than this is not used
+_IDLE_RELEASE_MINUTES = 20   # no damage on an open contract for this long: the MU is free again
 
 
 def auction_rate_per_1m(auction: dict) -> float:
@@ -110,6 +113,45 @@ def wanted_contracts(
         if side_has_order(sub, side, nl_country_id):
             wanted[auction_id] = (auction, rate, battle, side)
     return wanted, unresolved
+
+
+def busy_contracts(
+    contracts: list[dict],
+    progress: dict[str, tuple[float, float]],
+    now_ts: float,
+    idle_seconds: float,
+) -> tuple[dict[str, set[str]], list[tuple[str, float, float]]]:
+    """``({mu_id: {battle_id}}, progress rows to save)`` for the open contracts.
+
+    A contract only keeps its MU busy while the MU's damage on it still grows;
+    a contract that was taken or last progressed more than *idle_seconds* ago
+    (a cancelled one never progresses) is left out.  *progress* is what was
+    stored on earlier polls.  A contract met for the first time counts as idle
+    since it was first seen when its damage has not moved off the baseline,
+    and as active now otherwise.
+    """
+    busy: dict[str, set[str]] = {}
+    rows: list[tuple[str, float, float]] = []
+    for c in contracts:
+        cumulative = float(c["cumulative"] if c["cumulative"] is not None else c["baseline"] or 0)
+        known = progress.get(c["auction_id"])
+        if known is None:
+            changed_at = now_ts
+            if cumulative <= float(c["baseline"] or 0):
+                try:
+                    seen = datetime.fromisoformat(str(c["first_seen_at"]).replace("Z", "+00:00"))
+                    changed_at = seen.timestamp()
+                except ValueError:
+                    pass
+        elif cumulative > known[0] + 0.5:
+            changed_at = now_ts
+        else:
+            changed_at = known[1]
+        if known is None or cumulative != known[0] or changed_at != known[1]:
+            rows.append((c["auction_id"], cumulative, changed_at))
+        if now_ts - changed_at < idle_seconds:
+            busy.setdefault(c["mu_id"], set()).add(c["battle_id"])
+    return busy, rows
 
 
 class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
@@ -220,7 +262,8 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
         return (
             f"Melding bij een contract van minimaal **{max(min_contract, MIN_CONTRACT_RATE):g} CC per 1M** voor een kant "
             f"waar {describe_order_sources(country_order, mu_order)} een order heeft.\n"
-            "Geen nieuwe meldingen zolang de MU zelf nog een contract moet afmaken."
+            f"Geen nieuwe meldingen zolang de MU zelf nog een contract moet afmaken (een contract "
+            f"zonder schade in de laatste {_IDLE_RELEASE_MINUTES} minuten telt niet mee)."
             f"{bonus_requirement(min_bonus(self.config, needed_bonus))}"
         )
 
@@ -311,9 +354,16 @@ class ContractOrderAlerts(TaskCogBase, name="contract_order_alerts"):
         """MUs with an unfinished contract on a battle that is still going."""
         since = datetime.now(timezone.utc) - timedelta(minutes=_TRACKER_ALIVE_MINUTES)
         try:
-            open_contracts = await self._db.get_open_mercenary_contract_battles(
+            contracts = await self._db.get_open_mercenary_contracts(
                 since.strftime("%Y-%m-%dT%H:%M:%S")
             )
+            open_contracts, rows = busy_contracts(
+                contracts,
+                await self._db.get_contract_progress(),
+                time.time(),
+                _IDLE_RELEASE_MINUTES * 60,
+            )
+            await self._db.save_contract_progress(rows)
         except Exception:
             logger.exception("contract_orders: could not read running contracts")
             return set()  # rather one ping too many than none at all

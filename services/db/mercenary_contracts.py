@@ -263,6 +263,33 @@ class MercenaryContractsMixin:
                 newest = max(newest, seen_at or "")
         return found if newest >= tracker_alive_since else {}
 
+    async def get_open_mercenary_contracts(self, tracker_alive_since: str) -> list[dict]:
+        """Contracts not finished yet, one dict each; same rules as
+        :meth:`get_open_mercenary_contract_battles` (empty if the tracker is dead)."""
+        found: list[dict] = []
+        newest = ""
+        async with self._conn.execute(
+            """
+            SELECT auction_id, mu_id, battle_id, baseline_damage, last_seen_cumulative,
+                   first_seen_at, COALESCE(last_checked_at, first_seen_at)
+              FROM mercenary_contracts
+             WHERE completed_at IS NULL AND tracking_ended_at IS NULL
+            """
+        ) as cur:
+            async for auction_id, mu_id, battle_id, baseline, seen, first_seen, checked in cur:
+                found.append(
+                    {
+                        "auction_id": auction_id,
+                        "mu_id": mu_id,
+                        "battle_id": battle_id,
+                        "baseline": baseline,
+                        "cumulative": seen,
+                        "first_seen_at": first_seen,
+                    }
+                )
+                newest = max(newest, checked or "")
+        return found if newest >= tracker_alive_since else []
+
     async def get_pending_battle_sides(self) -> list[tuple[str, str]]:
         """Distinct (battle_id, side) pairs with at least one contract still
         being tracked (not completed, not given up on)."""
