@@ -406,6 +406,10 @@ class HitsCog(CommandCogBase, name="hits"):
         else:
             battles = []
 
+        # Tournament battles have teams instead of countries and no loot for the
+        # war effort; they would only show up as "? vs ?".
+        battles = [b for b in battles if b.get("type") != "tournament" and not b.get("tournament")]
+
         if not battles:
             await ctx.send("Geen actieve gevechten gevonden.")
             return
