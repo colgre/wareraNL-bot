@@ -14,6 +14,7 @@ class ExtensionSessionRow(TypedDict):
     refresh_token_hash: str
     prev_token_hash: Optional[str]
     prev_token_expires_at: Optional[str]
+    grace_refresh_secret: Optional[str]
     created_at: str
     last_used_at: str
     expires_at: str
@@ -52,7 +53,7 @@ class ExtensionAuthMixin:
             """
             SELECT id, user_id, username, refresh_token_hash, prev_token_hash,
                    prev_token_expires_at, created_at, last_used_at, expires_at,
-                   revoked, user_agent
+                   revoked, user_agent, grace_refresh_secret
             FROM extension_sessions WHERE id = ?
             """,
             (session_id,),
@@ -64,12 +65,14 @@ class ExtensionAuthMixin:
             id=row[0], user_id=row[1], username=row[2], refresh_token_hash=row[3],
             prev_token_hash=row[4], prev_token_expires_at=row[5], created_at=row[6],
             last_used_at=row[7], expires_at=row[8], revoked=row[9], user_agent=row[10],
+            grace_refresh_secret=row[11],
         )
 
     async def rotate_extension_session(
         self,
         session_id: str,
         new_refresh_token_hash: str,
+        new_refresh_secret_plain: str,
         old_refresh_token_hash: str,
         now: str,
         new_expires_at: str,
@@ -80,6 +83,12 @@ class ExtensionAuthMixin:
         Only succeeds (returns True) if `old_refresh_token_hash` still matches the
         row's current hash — this makes rotation a compare-and-swap, so two
         concurrent refreshes with the same (shared) token can't both "win".
+
+        `new_refresh_secret_plain` is cached (not just hashed) for `prev_grace_expires_at` —
+        see extension_auth router's refresh endpoint: a retry that presents the
+        just-rotated-away token within that window gets re-answered with this same pair
+        instead of having the whole session revoked, since a dropped response is otherwise
+        indistinguishable from genuine token reuse.
         """
         cur = await self._conn.execute(
             """
@@ -87,11 +96,15 @@ class ExtensionAuthMixin:
             SET refresh_token_hash = ?,
                 prev_token_hash = refresh_token_hash,
                 prev_token_expires_at = ?,
+                grace_refresh_secret = ?,
                 last_used_at = ?,
                 expires_at = ?
             WHERE id = ? AND refresh_token_hash = ? AND revoked = 0
             """,
-            (new_refresh_token_hash, prev_grace_expires_at, now, new_expires_at, session_id, old_refresh_token_hash),
+            (
+                new_refresh_token_hash, prev_grace_expires_at, new_refresh_secret_plain,
+                now, new_expires_at, session_id, old_refresh_token_hash,
+            ),
         )
         await self._conn.commit()
         return cur.rowcount > 0

@@ -216,6 +216,10 @@ class DatabaseBase:
             # alliance_countries — a suspended member no longer shares in the
             # alliance's strategic resources (see services/strategic_resources.py).
             ("alliance_countries", "suspended INTEGER NOT NULL DEFAULT 0"),
+            # extension_sessions — lets a refresh retry that presents the just-rotated-away
+            # token within the grace window be re-answered with the same pair instead of
+            # having its whole session revoked (see rotate_extension_session).
+            ("extension_sessions", "grace_refresh_secret TEXT"),
         ]
         # Skip columns that already exist instead of unconditionally firing
         # every ALTER TABLE and catching the "duplicate column" error: on a

@@ -270,14 +270,41 @@ class HitsCog(CommandCogBase, name="hits"):
     def __init__(self, bot) -> None:
         self.bot = bot
 
+    async def _lookup_live(self, name: str) -> tuple[str, str, str | None] | None:
+        """(user_id, username, country_id) of the player called exactly *name*,
+        asked of the game itself.
+
+        The database only knows the citizens its own bot has refreshed, which on
+        some installs is just one country; the game knows everyone.
+        """
+        try:
+            raw = await self._client.get(
+                "/search.searchAnything", params={"input": json.dumps({"searchText": name})}
+            )
+            data = _unwrap(raw)
+            ids = data.get("userIds", []) if isinstance(data, dict) else []
+            if not ids:
+                return None
+            users = await self._client.batch_get(
+                "/user.getUserLite", [{"userId": uid} for uid in ids[:5]]
+            )
+        except Exception as exc:
+            logger.warning("hits: live player search failed for %r: %s", name, exc)
+            return None
+        for uid, user in zip(ids, users):
+            if isinstance(user, dict) and str(user.get("username", "")).lower() == name.lower():
+                return str(user.get("_id") or uid), user["username"], user.get("country")
+        return None
+
     async def _resolve_target(
         self, ctx: Context, speler: Optional[str]
     ) -> tuple[str, str] | None:
         """Return (user_id, citizen_name) for *speler*, or the caller when None.
 
-        Same two-tier caller resolution as /paraatheid's _resolve_caller_mu:
+        Same two-tier caller resolution as /paraatheid's _resolve_caller_id:
         Discord display name (minus war-guild division prefix) first, then
-        identity_links scoped to this guild as a fallback.
+        identity_links scoped to this guild; a player the database does not know
+        is looked up in the game by exact name.
         """
         if speler:
             try:
@@ -293,7 +320,8 @@ class HitsCog(CommandCogBase, name="hits"):
             if matches:
                 m = matches[0]
                 return m["user_id"], m["citizen_name"]
-            return None
+            live = await self._lookup_live(speler.strip())
+            return (live[0], live[1]) if live else None
 
         name = strip_division_prefix(ctx.author.display_name).strip()
         if name:
@@ -315,7 +343,8 @@ class HitsCog(CommandCogBase, name="hits"):
             if user_id:
                 cit_name = await self._db.get_citizen_name_by_id(user_id)
                 return user_id, cit_name or user_id
-        return None
+        live = await self._lookup_live(name) if name else None
+        return (live[0], live[1]) if live else None
 
     @commands.hybrid_command(
         name="hits",
@@ -341,7 +370,8 @@ class HitsCog(CommandCogBase, name="hits"):
         target = await self._resolve_target(ctx, speler)
         if target is None:
             await ctx.send(
-                "Speler niet gevonden. Geef een naam op met `speler:`, of zorg dat je geverifieerd bent."
+                "Speler niet gevonden. Geef de exacte in-game naam op met `speler:`, "
+                "of zorg dat je geverifieerd bent."
             )
             return
         user_id, citizen_name = target
@@ -393,6 +423,12 @@ class HitsCog(CommandCogBase, name="hits"):
                 country_id = entry[0] if entry else None
             except Exception:
                 country_id = None
+            if country_id is None:
+                try:
+                    lite = (await self._client.batch_get("/user.getUserLite", [{"userId": user_id}]))[0]
+                    country_id = lite.get("country") if isinstance(lite, dict) else None
+                except Exception:
+                    country_id = None
 
         hit_lines: list[str] = []
         no_hit_lines: list[str] = []

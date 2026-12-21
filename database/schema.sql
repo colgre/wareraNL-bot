@@ -1032,6 +1032,11 @@ CREATE TABLE IF NOT EXISTS extension_sessions (
     refresh_token_hash  TEXT NOT NULL,      -- sha256 hex of the current valid refresh secret
     prev_token_hash     TEXT,               -- sha256 hex of the just-rotated-away secret (reuse detection)
     prev_token_expires_at TEXT,             -- grace-window deadline for prev_token_hash
+    grace_refresh_secret TEXT,              -- plaintext of the CURRENT refresh secret, kept only
+                                             -- until prev_token_expires_at, so a retry that
+                                             -- presents prev_token_hash within the grace window
+                                             -- can be re-answered with the same pair instead of
+                                             -- revoking the session
     created_at          TEXT NOT NULL,
     last_used_at        TEXT NOT NULL,
     expires_at          TEXT NOT NULL,      -- sliding expiry, extended on every successful refresh
@@ -1305,6 +1310,15 @@ CREATE TABLE IF NOT EXISTS contract_order_posts (
     payout      REAL NOT NULL DEFAULT 0,
     message_id  TEXT,
     PRIMARY KEY (channel_id, auction_id)
+);
+
+-- contract_progress: when an open mercenary contract's MU last dealt damage
+-- (the cumulative reading grew).  A contract without damage for a while no
+-- longer keeps its MU out of the contract alerts.
+CREATE TABLE IF NOT EXISTS contract_progress (
+    auction_id TEXT PRIMARY KEY,
+    cumulative REAL NOT NULL,
+    changed_at REAL NOT NULL
 );
 
 -- country_money_transfers: treasury transfers between countries, from the game's

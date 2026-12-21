@@ -2,56 +2,100 @@ import asyncio
 import json as _json
 import logging
 import os
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Sequence
 
 import aiohttp
 import aiosqlite
+import yarl
+from multidict import CIMultiDict, CIMultiDictProxy
 
 logger = logging.getLogger("discord_bot")
 
+# Automatic batching (APIClient._batched): how long a call waits for company,
+# and the most procedures / URL length one batch request may carry.
+_BATCH_WINDOW_S = 0.025
+_BATCH_MAX = 50
+_BATCH_MAX_URL = 6000
+_NO_INPUT = object()  # a procedure called without input
+
+
+def _settle(fut: asyncio.Future, *, result: Any = None, exc: Optional[BaseException] = None) -> None:
+    """Hand a batched call its answer, unless its caller already gave up."""
+    if fut.done():
+        return
+    if exc is not None:
+        fut.set_exception(exc)
+    else:
+        fut.set_result(result)
+
 
 # ── shared API usage tracker ──────────────────────────────────────────────
-# Every real HTTP attempt made by any APIClient instance in this process is
-# recorded here (endpoint, which key was used, status, success/failure) so a
-# hidden dashboard can show call volume, endpoint breakdown and per-key
-# fairness across discord-bot / data-fetcher / rijksoverheid-web. Buffered in
-# memory and flushed periodically so logging never adds latency to real calls.
-_USAGE_DB_PATH = os.getenv("RW_API_USAGE_DB_PATH", "database/api_usage.db")
+# Per minute, how many HTTP requests every APIClient in this process made, by
+# source (discord-bot / data-fetcher / rijksoverheid-web …), calling function,
+# key, procedure and status — for the hidden /api-usage dashboard. Counts only
+# (it used to keep one row per call for 30 days: 42 GB), kept for a week.
+# ``requests`` is what the rate limit counts (one per HTTP request, a batch
+# included, shared out over the procedures in it); ``procs`` the procedures.
+# Buffered in memory and flushed periodically so logging never adds latency.
+_USAGE_DB_PATH = os.getenv("RW_API_USAGE_DB_PATH", "database/api_usage_stats.db")
 _USAGE_FLUSH_INTERVAL = 5.0
-_USAGE_RETENTION_DAYS = 30
-_usage_buffer: list[tuple] = []
+_USAGE_RETENTION_DAYS = 7
+_usage_buffer: dict[tuple, list[float]] = {}
 _usage_flush_task: Optional[asyncio.Task] = None
 _usage_last_prune_at: float = 0.0
 
 _USAGE_SCHEMA = """
-CREATE TABLE IF NOT EXISTS api_calls (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS api_usage (
+    minute TEXT NOT NULL,
     source TEXT NOT NULL,
+    caller TEXT NOT NULL,
     key_index INTEGER NOT NULL,
     endpoint TEXT NOT NULL,
-    status INTEGER,
-    ok INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_api_calls_ts ON api_calls(ts);
-CREATE INDEX IF NOT EXISTS idx_api_calls_endpoint ON api_calls(endpoint);
-CREATE INDEX IF NOT EXISTS idx_api_calls_source ON api_calls(source);
+    status INTEGER NOT NULL,
+    requests REAL NOT NULL,
+    procs INTEGER NOT NULL,
+    PRIMARY KEY (minute, source, caller, key_index, endpoint, status)
+) WITHOUT ROWID;
 """
+
+# Thin wrappers around get()/post() in the callers; the function that called
+# the wrapper is the interesting one.
+_CALLER_WRAPPERS = frozenset({
+    "_call", "_call_get", "_call_post", "_fetch", "_get", "_post", "call", "fetch",
+    "_api_get", "_api_call", "_safe_call", "get", "post", "batch_get",
+})
+
+
+def _caller_label() -> str:
+    """``module.function`` of the code that asked for this call: the first frame
+    outside this file and outside the thin ``_call``-style wrappers."""
+    fallback = None
+    f = sys._getframe(1)
+    while f is not None:
+        code = f.f_code
+        if code.co_filename != __file__:
+            name = f"{os.path.splitext(os.path.basename(code.co_filename))[0]}.{code.co_name}"
+            if code.co_name not in _CALLER_WRAPPERS:
+                return name
+            fallback = fallback or name
+        f = f.f_back
+    return fallback or "?"
 
 
 def _record_api_call(
-    source: str, key_index: int, endpoint: str, status: Optional[int], ok: bool
+    source: str, key_index: int, usage: list[tuple[str, str]], status: Optional[int]
 ) -> None:
-    _usage_buffer.append((
-        datetime.now(timezone.utc).isoformat(),
-        source,
-        key_index,
-        endpoint,
-        status,
-        1 if ok else 0,
-    ))
+    """One HTTP request; *usage* = (caller, procedure) per procedure in it."""
+    minute = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M")
+    share = 1.0 / max(1, len(usage))
+    for caller, endpoint in usage:
+        key = (minute, source, caller, key_index, endpoint.strip("/"), status or 0)
+        slot = _usage_buffer.setdefault(key, [0.0, 0])
+        slot[0] += share
+        slot[1] += 1
     global _usage_flush_task
     if _usage_flush_task is None or _usage_flush_task.done():
         try:
@@ -71,20 +115,22 @@ async def _flush_usage_buffer() -> None:
     global _usage_buffer, _usage_last_prune_at
     if not _usage_buffer:
         return
-    batch, _usage_buffer = _usage_buffer, []
+    batch, _usage_buffer = _usage_buffer, {}
     try:
         os.makedirs(os.path.dirname(_USAGE_DB_PATH) or ".", exist_ok=True)
-        async with aiosqlite.connect(_USAGE_DB_PATH) as conn:
+        async with aiosqlite.connect(_USAGE_DB_PATH, timeout=30) as conn:
             await conn.execute("PRAGMA journal_mode=WAL")
             await conn.executescript(_USAGE_SCHEMA)
             await conn.executemany(
-                "INSERT INTO api_calls (ts, source, key_index, endpoint, status, ok) VALUES (?, ?, ?, ?, ?, ?)",
-                batch,
+                "INSERT INTO api_usage (minute, source, caller, key_index, endpoint, status, requests, procs) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET "
+                "requests = requests + excluded.requests, procs = procs + excluded.procs",
+                [(*k, v[0], v[1]) for k, v in batch.items()],
             )
             now = time.monotonic()
             if now - _usage_last_prune_at > 3600:
-                cutoff = (datetime.now(timezone.utc) - timedelta(days=_USAGE_RETENTION_DAYS)).isoformat()
-                await conn.execute("DELETE FROM api_calls WHERE ts < ?", (cutoff,))
+                cutoff = (datetime.now(timezone.utc) - timedelta(days=_USAGE_RETENTION_DAYS)).strftime("%Y-%m-%dT%H:%M")
+                await conn.execute("DELETE FROM api_usage WHERE minute < ?", (cutoff,))
                 _usage_last_prune_at = now
             await conn.commit()
     except Exception:
@@ -108,11 +154,20 @@ class APIClient:
         headers: Optional[Dict[str, str]] = None,
         api_keys: Optional[Sequence[str]] = None,
         source: str = "unknown",
+        auto_batch: bool = True,
     ) -> None:
         # Labels every call this client makes in the shared usage tracker
         # (see _record_api_call below) — e.g. "discord-bot", "data-fetcher",
         # "rijksoverheid-web". Purely for the /api-usage dashboard.
         self._source = source
+        # Automatic tRPC batching (see _batched): single query calls made within
+        # a few milliseconds of each other go out as ONE HTTP request. The rate
+        # limit (500 requests a minute per account, shared by all its keys)
+        # counts a batch once, however many procedures it holds.
+        self._auto_batch = auto_batch
+        self._batch_queue: list[tuple[str, Any, asyncio.Future, str]] = []
+        self._batch_timer: Optional[asyncio.TimerHandle] = None
+        self._batch_tasks: set[asyncio.Task] = set()
         self.base_url = base_url.rstrip("/")
         self._session: Optional[aiohttp.ClientSession] = None
         self._semaphore = asyncio.Semaphore(concurrency)
@@ -238,12 +293,28 @@ class APIClient:
             raise RuntimeError("APIClient not started; call start() first")
 
         url = f"{self.base_url}{path}"
+        # (caller, procedure) per procedure in this request, for the usage stats
+        usage = kwargs.pop("_usage", None)
+        if usage is None:
+            caller = _caller_label()
+            usage = [(caller, p) for p in path.strip("/").split(",")]
 
         attempts = 0
         max_attempts = 5
         backoff = 1.0
+        # Waits (rate limit, auth rotation, 5xx backoff) happen here, at the top
+        # of the next attempt, OUTSIDE the semaphore: sleeping while holding a
+        # slot let a burst of rate-limited background calls fill every slot for
+        # seconds, stalling unrelated requests that had done nothing wrong.
+        pending_sleep = 0.0
 
         while attempts < max_attempts:
+            # Never send while every key is known to be rate-limited: wait for
+            # the first one to free up instead of earning another 429.
+            pending_sleep = max(pending_sleep, self._seconds_until_next_key_available())
+            if pending_sleep > 0:
+                await asyncio.sleep(pending_sleep)
+                pending_sleep = 0.0
             attempts += 1
             # Round-robin: pick next available API key for this attempt
             attempt_key_index = self._acquire_key_for_attempt()
@@ -268,10 +339,7 @@ class APIClient:
                         method, url, **call_kwargs
                     ) as resp:
                         status = resp.status
-                        _record_api_call(
-                            self._source, attempt_key_index, path, status,
-                            200 <= status < 300,
-                        )
+                        _record_api_call(self._source, attempt_key_index, usage, status)
                         # success
                         if 200 <= status < 300:
                             self._record_success(status)
@@ -330,9 +398,9 @@ class APIClient:
                                     "Rate-limited: %d/%d API keys exhausted; waiting %.2fs before retry",
                                     n_limited, len(self._api_keys), sleep_for,
                                 )
-                                await asyncio.sleep(sleep_for)
+                                pending_sleep = sleep_for
                             else:
-                                await asyncio.sleep(
+                                pending_sleep = (
                                     retry_after if retry_after is not None else backoff
                                 )
 
@@ -349,8 +417,16 @@ class APIClient:
                                 url,
                             )
                             if self._api_keys:
+                                # Park the failing key briefly so the retry
+                                # really goes to another key (round-robin can
+                                # hand the same key back under concurrency;
+                                # e.g. a banned account only fails some calls).
+                                if len(self._api_keys) > 1:
+                                    self._mark_key_rate_limited(
+                                        attempt_key_index, None, 5.0
+                                    )
                                 self._rotate_key()
-                                await asyncio.sleep(0.5)
+                                pending_sleep = 0.5
                                 if attempts < max_attempts:
                                     continue
 
@@ -362,7 +438,7 @@ class APIClient:
                                 url,
                                 backoff,
                             )
-                            await asyncio.sleep(backoff)
+                            pending_sleep = backoff
                             backoff = min(backoff * 2, 30.0)
                             continue
 
@@ -386,7 +462,7 @@ class APIClient:
                 # already recorded at the `status = resp.status` point; only
                 # genuine network-level failures (no response at all) are new here.
                 if not isinstance(e, aiohttp.ClientResponseError):
-                    _record_api_call(self._source, attempt_key_index, path, None, False)
+                    _record_api_call(self._source, attempt_key_index, usage, None)
                 # 4xx errors are definitive (not transient) — don't retry them
                 if isinstance(e, aiohttp.ClientResponseError) and 400 <= e.status < 500:
                     raise
@@ -415,8 +491,13 @@ class APIClient:
         json: Optional[Dict[str, Any]] = None,
         headers: Optional[Dict[str, str]] = None,
     ) -> Any:
+        caller = _caller_label()
+        batchable = self._batchable("GET", path, params, json, headers)
+        if batchable:
+            return await self._batched(*batchable, caller)
         return await self._request(
-            "GET", path, params=params, json=json, headers=headers
+            "GET", path, params=params, json=json, headers=headers,
+            _usage=[(caller, p) for p in path.strip("/").split(",")],
         )
 
     async def post(
@@ -425,7 +506,141 @@ class APIClient:
         json: Optional[Dict[str, Any]] = None,
         headers: Optional[Dict[str, str]] = None,
     ) -> Any:
-        return await self._request("POST", path, json=json, headers=headers)
+        caller = _caller_label()
+        batchable = self._batchable("POST", path, None, json, headers)
+        if batchable:
+            return await self._batched(*batchable, caller)
+        return await self._request("POST", path, json=json, headers=headers,
+                                   _usage=[(caller, path)])
+
+    # ── automatic batching ──────────────────────────────────────────────────
+    # A call is queued for _BATCH_WINDOW_S; everything queued meanwhile (up to
+    # _BATCH_MAX, or a URL of _BATCH_MAX_URL characters) goes out as one tRPC
+    # batch request: GET /a,b,c?batch=1&input={"0":…,"1":…,"2":…}. Each caller
+    # gets exactly what a single call would have given: the same
+    # {"result": {"data": …}} answer, or an aiohttp.ClientResponseError with
+    # the procedure's own HTTP status (the batch answers 207 when only some
+    # procedures fail).
+
+    def _batchable(
+        self, method: str, path: str, params: Optional[Dict[str, Any]],
+        json: Optional[Dict[str, Any]], headers: Optional[Dict[str, str]],
+    ) -> Optional[tuple[str, Any]]:
+        """(procedure, input) when this call can join a batch, else None."""
+        if not self._auto_batch or headers:
+            return None
+        proc = path.strip("/")
+        if not proc or "," in proc or "/" in proc or "?" in proc:
+            return None
+        if method == "GET":
+            if json is not None:
+                return None
+            if not params:
+                return proc, _NO_INPUT
+            if set(params) != {"input"}:
+                return None
+            try:
+                return proc, _json.loads(params["input"])
+            except (TypeError, ValueError):
+                return None
+        # POST is used for some queries too; only those can go in a GET batch
+        # (never a mutation: those don't start with get/fetch).
+        verb = proc.rsplit(".", 1)[-1]
+        if method == "POST" and json is not None and verb.startswith(("get", "fetch")):
+            return proc, json
+        return None
+
+    async def _batched(self, proc: str, inp: Any, caller: str) -> Any:
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+        self._batch_queue.append((proc, inp, fut, caller))
+        if len(self._batch_queue) >= _BATCH_MAX:
+            self._flush_batch()
+        elif self._batch_timer is None:
+            self._batch_timer = loop.call_later(_BATCH_WINDOW_S, self._flush_batch)
+        return await fut
+
+    def _flush_batch(self) -> None:
+        if self._batch_timer is not None:
+            self._batch_timer.cancel()
+            self._batch_timer = None
+        items, self._batch_queue = self._batch_queue, []
+        if not items:
+            return
+        task = asyncio.get_running_loop().create_task(self._send_batch(items))
+        self._batch_tasks.add(task)
+        task.add_done_callback(self._batch_tasks.discard)
+
+    @staticmethod
+    def _split_for_url(items: list) -> list[list]:
+        groups: list[list] = []
+        size = 0
+        for it in items:
+            proc, inp = it[0], it[1]
+            # URL-encoded JSON grows roughly 1.5x
+            cost = len(proc) + 1 + (0 if inp is _NO_INPUT else int(len(_json.dumps(inp)) * 1.6) + 8)
+            if not groups or size + cost > _BATCH_MAX_URL:
+                groups.append([])
+                size = 0
+            groups[-1].append(it)
+            size += cost
+        return groups
+
+    def _item_error(self, proc: str, status: int, message: str) -> aiohttp.ClientResponseError:
+        url = yarl.URL(f"{self.base_url}/{proc}")
+        info = aiohttp.RequestInfo(url, "GET", CIMultiDictProxy(CIMultiDict()), url)
+        return aiohttp.ClientResponseError(info, (), status=status, message=message)
+
+    async def _send_batch(self, items: list) -> None:
+        for group in self._split_for_url(items):
+            futs = [it[2] for it in group]
+            if len(group) == 1:
+                proc, inp, fut, caller = group[0]
+                params = None if inp is _NO_INPUT else {"input": _json.dumps(inp)}
+                try:
+                    result = await self._request("GET", f"/{proc}", params=params, _usage=[(caller, proc)])
+                except BaseException as exc:  # handed to the caller, like a direct call
+                    _settle(fut, exc=exc)
+                    if isinstance(exc, asyncio.CancelledError):
+                        raise
+                else:
+                    _settle(fut, result=result)
+                continue
+
+            path = "/" + ",".join(it[0] for it in group)
+            input_map = {str(i): it[1] for i, it in enumerate(group) if it[1] is not _NO_INPUT}
+            usage = [(it[3], it[0]) for it in group]
+            try:
+                resp = await self._request(
+                    "GET", path, params={"batch": "1", "input": _json.dumps(input_map)}, _usage=usage,
+                )
+            except aiohttp.ClientResponseError as exc:
+                # A 4xx for the whole batch means every procedure failed with it.
+                for it in group:
+                    _settle(it[2], exc=self._item_error(it[0], exc.status, exc.message))
+                continue
+            except BaseException as exc:
+                for fut in futs:
+                    _settle(fut, exc=exc)
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
+                continue
+
+            if not isinstance(resp, list) or len(resp) != len(group):
+                logger.warning("auto-batch: unexpected answer to a batch of %d (%s); sending them one by one",
+                               len(group), type(resp).__name__)
+                for it in group:
+                    await self._send_batch([it])
+                continue
+            for it, item in zip(group, resp):
+                if isinstance(item, dict) and "error" in item and "result" not in item:
+                    err = item.get("error") or {}
+                    err = err.get("json", err) if isinstance(err, dict) else {}
+                    data = err.get("data") or {} if isinstance(err, dict) else {}
+                    status = int(data.get("httpStatus") or 500)
+                    _settle(it[2], exc=self._item_error(it[0], status, str(err.get("message") or "")))
+                else:
+                    _settle(it[2], result=item)
 
     async def ping(self) -> dict[str, object]:
         """Check whether the WarEra API responds to a lightweight request."""
@@ -480,6 +695,7 @@ class APIClient:
         on 429 backoff instead of artificial delays).
         """
         proc = procedure.lstrip("/")
+        caller = _caller_label()
         all_results: list[Any] = []
 
         for chunk_start in range(0, len(inputs), batch_size):
@@ -493,7 +709,7 @@ class APIClient:
 
             chunk_results: list[Any] | None = None
             try:
-                resp = await self._request("GET", path, params=params)
+                resp = await self._request("GET", path, params=params, _usage=[(caller, proc)] * len(chunk))
                 if isinstance(resp, list) and len(resp) == len(chunk):
                     chunk_results = [
                         self._unwrap_trpc_batch_item(item) for item in resp
@@ -504,6 +720,14 @@ class APIClient:
                         chunk_start // batch_size,
                         type(resp).__name__,
                     )
+            except aiohttp.ClientResponseError as exc:
+                if 400 <= exc.status < 500:
+                    # every procedure in it failed with this status: retrying
+                    # them one by one would only cost len(chunk) requests
+                    chunk_results = [None] * len(chunk)
+                else:
+                    logger.warning("batch_get: batch of %d failed (%s), falling back to individual calls",
+                                   len(chunk), exc)
             except Exception as exc:
                 logger.warning(
                     "batch_get: batch of %d failed (%s), falling back to individual calls",
@@ -516,9 +740,10 @@ class APIClient:
                 for inp in chunk:
                     try:
                         result = await self._request(
-                            "GET", f"/{proc}", params={"input": _json.dumps(inp)}
+                            "GET", f"/{proc}", params={"input": _json.dumps(inp)},
+                            _usage=[(caller, proc)],
                         )
-                        chunk_results.append(result)
+                        chunk_results.append(self._unwrap_trpc_batch_item(result))
                     except Exception:
                         chunk_results.append(None)
                     # await asyncio.sleep(0.3)

@@ -26,6 +26,11 @@ _DDL = (
     message_id  TEXT,
     PRIMARY KEY (channel_id, auction_id)
 );""",
+    """CREATE TABLE IF NOT EXISTS contract_progress (
+    auction_id TEXT PRIMARY KEY,
+    cumulative REAL NOT NULL,
+    changed_at REAL NOT NULL
+);""",
 )
 
 
@@ -41,6 +46,34 @@ class ContractOrderAlertsMixin:
             columns = {row[1] for row in await cur.fetchall()}
         if "min_bonus" not in columns:
             await self._conn.execute("ALTER TABLE contract_order_subs ADD COLUMN min_bonus REAL")
+        await self._conn.commit()
+
+    async def get_contract_progress(self) -> dict[str, tuple[float, float]]:
+        """``{auction_id: (cumulative damage, epoch it last grew)}``."""
+        async with self._conn.execute(
+            "SELECT auction_id, cumulative, changed_at FROM contract_progress"
+        ) as cur:
+            return {row[0]: (row[1], row[2]) async for row in cur}
+
+    async def save_contract_progress(self, rows: list[tuple[str, float, float]]) -> None:
+        """Store ``(auction_id, cumulative, changed_at)`` rows and drop the
+        rows of contracts that are no longer open."""
+        await self._conn.executemany(
+            """
+            INSERT INTO contract_progress (auction_id, cumulative, changed_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(auction_id) DO UPDATE SET
+                cumulative = excluded.cumulative, changed_at = excluded.changed_at
+            """,
+            rows,
+        )
+        await self._conn.execute(
+            """
+            DELETE FROM contract_progress WHERE auction_id NOT IN (
+                SELECT auction_id FROM mercenary_contracts
+                 WHERE completed_at IS NULL AND tracking_ended_at IS NULL)
+            """
+        )
         await self._conn.commit()
 
     async def upsert_contract_order_sub(
